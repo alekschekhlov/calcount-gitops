@@ -1,0 +1,131 @@
+# Local development stack.
+#
+#   docker compose up -d                  Postgres + Kafka (+ the topics); run the services from your IDE or Gradle
+#   docker compose --profile apps up -d --build
+#                                         ... and the three services as containers
+#
+# Ports on the host: Postgres 5432, Kafka 9092, food-service 8080, nutrition-worker 8081, bot-gateway 8082.
+# Secrets (Anthropic key, Telegram token) come from .env, see .env.example. Nothing here is for production.
+
+name: calcount
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: calories
+      POSTGRES_PASSWORD: calories
+      POSTGRES_DB: calories
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U calories -d calories"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # Single-node KRaft broker. Two listeners: containers use kafka:19092, programs on the host localhost:9092.
+  kafka:
+    image: apache/kafka:3.7.0
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  # Creates the topics once, then exits. In Kubernetes these are KafkaTopic resources (Strimzi).
+  kafka-topics:
+    image: apache/kafka:3.7.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for t in meals.requests.v1 meals.results.v1 meals.requests.dlq.v1; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+            --topic $$t --partitions 1 --replication-factor 1
+        done
+
+  # ---- the services (profile "apps") --------------------------------------------------------------
+  # messages-schema is not published yet, so each image is built against the sibling checkout.
+
+  food-service:
+    profiles: [apps]
+    build:
+      context: ../calcount-food-service
+      additional_contexts:
+        messages-schema: ../messages-schema
+    image: calcount-food-service:dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: local   # applies the Flyway migrations at start
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/calories
+      USDA_API_KEY: ${USDA_API_KEY:-}
+    ports:
+      - "8080:8080"
+
+  nutrition-worker:
+    profiles: [apps]
+    build:
+      context: ../calcount-nutrition-worker
+      additional_contexts:
+        messages-schema: ../messages-schema
+    image: calcount-nutrition-worker:dev
+    depends_on:
+      kafka-topics:
+        condition: service_completed_successfully
+      food-service:
+        condition: service_started
+    environment:
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      FOOD_SERVICE_URL: http://food-service:8080
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      TELEGRAM_BASE_URL: ${TELEGRAM_BASE_URL:-https://api.telegram.org}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    ports:
+      - "8081:8080"
+
+  bot-gateway:
+    profiles: [apps]
+    build:
+      context: ../calcount-bot-gateway
+      additional_contexts:
+        messages-schema: ../messages-schema
+    image: calcount-bot-gateway:dev
+    depends_on:
+      kafka-topics:
+        condition: service_completed_successfully
+      food-service:
+        condition: service_started
+    environment:
+      SPRING_PROFILES_ACTIVE: local   # long polling instead of a webhook
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      FOOD_SERVICE_URL: http://food-service:8080
+      TELEGRAM_BASE_URL: ${TELEGRAM_BASE_URL:-https://api.telegram.org}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    ports:
+      - "8082:8080"
+
+volumes:
+  pgdata:
