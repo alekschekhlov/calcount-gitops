@@ -91,3 +91,18 @@ encrypted Sealed Secrets (or External Secrets) committed to this repository.
   runs, not on every pull request. Planned.
 - **Cluster-side checks** (manifest validation with `kustomize build` and `kubeconform`) on pull requests to this
   repository. Planned.
+
+## 6. Pinning third-party actions
+
+A tag such as `@v4` can be moved to different code, and it has happened to a security action in the past
+(`aquasecurity/trivy-action`, tags hijacked in early 2026, as reported to us; not verified here). So every
+third-party action is pinned to a full commit SHA, with the version in a comment:
+
+    uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+
+- When choosing a SHA, check that the commit is on the action's default branch and predates any known incident.
+  For Trivy that is `v0.28.0` (2024-10-15); `v0.35.0` is avoided because it falls in the affected period.
+  Newer Trivy releases need the same check against the project's advisory before upgrading.
+- The service repositories call the shared workflow in this repository with `@main`. That is our own code, so
+  a branch reference is accepted for now. Pinning it to a SHA as well is possible once the workflow stabilises.
+- Planned: Dependabot's `github-actions` ecosystem opens PRs that move a pinned SHA and its comment together.
