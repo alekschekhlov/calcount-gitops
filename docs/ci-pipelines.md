@@ -102,8 +102,9 @@ third-party action is pinned to a full commit SHA, with the version in a comment
     uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
 
 - When choosing a SHA, check that the commit is on the action's default branch and predates any known incident.
-  For Trivy that is `v0.28.0` (2024-10-15); `v0.35.0` is avoided because it falls in the affected period.
-  Newer Trivy releases need the same check against the project's advisory before upgrading.
+  For Trivy we use `v0.36.0` (2026-04-22). `v0.28.0` cannot run any more: it calls `setup-trivy@v0.2.1`, a tag
+  that no longer exists. `v0.36.0` pins that inner action by hash. `v0.35.0` (2026-03-04) is avoided because it
+  falls in the affected period. Newer releases need the same check against the project advisory before upgrading.
 - The service repositories call the shared workflow in this repository with `@main`. That is our own code, so
   a branch reference is accepted for now. Pinning it to a SHA as well is possible once the workflow stabilises.
 - Planned: Dependabot's `github-actions` ecosystem opens PRs that move a pinned SHA and its comment together.
