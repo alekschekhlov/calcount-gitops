@@ -78,7 +78,8 @@ GitHub Packages, stored as a repository secret.
 
 | Secret | Where | Used for |
 | --- | --- | --- |
-| `GITHUB_TOKEN` (automatic) | every workflow run | Reading `messages-schema`, pushing the image, publishing the JAR |
+| `GITHUB_TOKEN` (automatic) | every workflow run | Pushing the image, publishing the JAR |
+| `PACKAGES_TOKEN` (classic token, `read:packages` only) | the three service repositories | Fetching `messages-schema`. The package is private and linked to another private repository, so a service's own `GITHUB_TOKEN` cannot read it; GitHub offers no API to grant that access |
 | GitHub App key (planned) | service repositories | Writing the new tag into this repository |
 | Package read token (planned) | Dependabot secrets | Letting the bot resolve `messages-schema` |
 
