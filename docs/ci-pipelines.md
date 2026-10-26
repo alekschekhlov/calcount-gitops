@@ -1,0 +1,93 @@
+# CI pipelines
+
+Status of each piece: **built** = the workflow file exists in the repository, **planned** = described in
+`spec.md` (Repositories, build and deployment) but not written yet. None has run on GitHub so far.
+
+## Overview
+
+```
+messages-schema ── tag v1.2.3 ──▶ JAR in GitHub Packages
+                                       │ (services depend on a fixed version)
+service repo ── pull request ──▶ build + tests            (red = no merge)
+service repo ── merge to main ─▶ build + tests ─▶ image ─▶ Trivy scan ─▶ push to GHCR
+                                                                  │
+                                         planned: commit new tag to calcount-gitops
+                                                                  │
+                                              Argo CD syncs the cluster (planned)
+```
+
+CI never talks to the cluster. It only produces an image and, later, a commit in this repository.
+Argo CD pulls from here.
+
+## 1. Service repositories (bot-gateway, nutrition-worker, food-service)
+
+Each repository has a short `.github/workflows/ci.yml` that calls the shared workflow in this
+repository: `alekschekhlov/calcount-gitops/.github/workflows/service-ci.yml@main`, passing the image name.
+One pipeline definition, three users: a change to the steps is made once, here.
+
+| Trigger | Job | What it does | Status |
+| --- | --- | --- | --- |
+| Pull request | `test` | Java 25, `./gradlew build`: unit, integration (Testcontainers for Postgres and Kafka, WireMock for outside APIs) and contract tests. A red build blocks the merge | built |
+| Push to `main` | `test` | The same build | built |
+| Push to `main` | `image` (after `test`) | Build the Docker image, scan it with Trivy, push to GHCR | built |
+| Push to `main` | `bump` | Commit the new tag to `calcount-gitops` with `kustomize edit set image`; rebase and retry if another pipeline pushed first | planned |
+
+### The `image` job in detail
+
+1. **Name and tag.** `ghcr.io/<owner>/calcount/<service>:<short-sha>`, where the tag is the first 7 characters
+   of the commit. Never `latest`: a SHA tag names exactly one commit, so what runs is always known and a rollback
+   is pointing at an older tag.
+2. **Build into the local Docker daemon** (no push yet). The Dockerfile is multi-stage: Gradle build on
+   `eclipse-temurin:25-jdk`, runtime on `eclipse-temurin:25-jre`, non-root user, jar split into layers so a code
+   change rebuilds only the application layer. `messages-schema` is fetched from GitHub Packages with the build
+   secret `github_token`, which is mounted only for the Gradle steps and never stored in an image layer.
+3. **Trivy scan** of that local image. CRITICAL vulnerabilities that have a fix fail the job, so nothing
+   vulnerable reaches the registry. Unfixed ones are ignored: there is nothing to do about them.
+4. **Push.** The same build runs again; every layer comes from the GitHub Actions cache, so this step is
+   almost only the upload.
+5. The image carries the label `org.opencontainers.image.source`, which links the package to its repository. That
+   lets the repository's own `GITHUB_TOKEN` push to it: no personal token is needed.
+
+Permissions are minimal: `test` has `contents: read` and `packages: read`, `image` adds `packages: write`.
+
+## 2. `messages-schema`
+
+| Trigger | Workflow | What it does | Status |
+| --- | --- | --- | --- |
+| Pull request, push to `main` | `ci.yml` | `./gradlew build`, including a test that reads every JSON example | built |
+| Git tag `v*` (for example `v0.1.0`) | `release.yml` | Build, test, and `publish` the JAR to GitHub Packages. The version comes from the tag: `-PreleaseVersion=0.1.0` | built |
+
+Services depend on one fixed version (`org.calcount:messages-schema:0.1.0`). Versioning rules (from the spec):
+a new optional field is a minor version, because old consumers ignore unknown fields; a breaking change is a
+major version and a new topic `.v2`, with the producer writing to both until every consumer has moved.
+
+Planned: Dependabot (or Renovate) opens a PR in each service when a new version appears. CI runs on that PR; a
+green PR is merged and the new version ships through the normal pipeline. The bot needs a token that can read
+GitHub Packages, stored as a repository secret.
+
+## 3. Deploy (planned)
+
+1. The `bump` job commits the new tag to the overlay's `kustomization.yaml` in this repository. The token is a
+   GitHub App token with write access to this repository, because the default `GITHUB_TOKEN` cannot push to
+   another repository.
+2. Argo CD sees the commit. For food-service it first runs the Flyway migration Job (PreSync hook), then rolls the
+   Deployment. A failed migration stops the rollout, and the old pods keep serving.
+3. **Rollback** is `git revert` of the tag commit here. Argo CD applies the old tag.
+
+## 4. Secrets and permissions
+
+| Secret | Where | Used for |
+| --- | --- | --- |
+| `GITHUB_TOKEN` (automatic) | every workflow run | Reading `messages-schema`, pushing the image, publishing the JAR |
+| GitHub App key (planned) | service repositories | Writing the new tag into this repository |
+| Package read token (planned) | Dependabot secrets | Letting the bot resolve `messages-schema` |
+
+Application secrets (Anthropic key, Telegram token, USDA key) are not CI secrets. They reach the cluster as
+encrypted Sealed Secrets (or External Secrets) committed to this repository.
+
+## 5. Not covered by CI today
+
+- **Parsing-quality suite** (30–50 real phrases against real Claude): a separate Gradle task for manual or nightly
+  runs, not on every pull request. Planned.
+- **Cluster-side checks** (manifest validation with `kustomize build` and `kubeconform`) on pull requests to this
+  repository. Planned.
