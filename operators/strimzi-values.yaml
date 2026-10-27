@@ -1,0 +1,10 @@
+# Settings for the Strimzi Helm chart (the operator that runs Kafka).
+# By default Strimzi only watches its own namespace; our Kafka lives in "calcount".
+watchNamespaces:
+  - calcount
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 384Mi
