@@ -1,0 +1,48 @@
+# One Kafka broker, managed by the Strimzi operator, in KRaft mode (no ZooKeeper).
+# A node pool is a group of Kafka nodes that share the same settings.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: main
+  labels:
+    strimzi.io/cluster: calcount-kafka   # which Kafka this pool belongs to
+spec:
+  replicas: 1
+  roles: [controller, broker]            # this one node does both jobs: manages the cluster and stores messages
+  storage:
+    type: jbod
+    volumes:
+      - id: 0
+        type: persistent-claim
+        size: 2Gi
+        deleteClaim: false               # keep the data if the Kafka resource is deleted
+  resources:
+    requests:
+      cpu: 200m
+      memory: 768Mi
+    limits:
+      memory: 1Gi
+  jvmOptions:
+    "-Xms": 384m
+    "-Xmx": 384m
+---
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata:
+  name: calcount-kafka
+spec:
+  kafka:
+    version: 4.2.2
+    listeners:
+      - name: plain
+        port: 9092
+        type: internal                   # reachable only from inside the cluster
+        tls: false
+    config:                              # with one broker every replication setting must be 1
+      offsets.topic.replication.factor: 1
+      transaction.state.log.replication.factor: 1
+      transaction.state.log.min.isr: 1
+      default.replication.factor: 1
+      min.insync.replicas: 1
+  entityOperator:
+    topicOperator: {}                    # turns KafkaTopic resources into real topics

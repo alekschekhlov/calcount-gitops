@@ -1,0 +1,36 @@
+# The three topics of the application. A KafkaTopic is picked up by the topic operator and created in Kafka.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: meals.requests.v1
+  labels:
+    strimzi.io/cluster: calcount-kafka
+spec:
+  partitions: 3                          # the worker can scale to 3 pods; one pod per partition at most
+  replicas: 1
+  config:
+    retention.ms: 604800000              # 7 days, as in the spec (idempotency keys live the same time)
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: meals.results.v1
+  labels:
+    strimzi.io/cluster: calcount-kafka
+spec:
+  partitions: 3
+  replicas: 1
+  config:
+    retention.ms: 604800000
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: meals.requests.dlq.v1
+  labels:
+    strimzi.io/cluster: calcount-kafka
+spec:
+  partitions: 1                          # the dead-letter publisher always writes to partition 0 (messages.md)
+  replicas: 1
+  config:
+    retention.ms: 2592000000             # 30 days: failed messages wait for manual review

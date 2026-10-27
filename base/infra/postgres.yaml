@@ -1,0 +1,21 @@
+# One PostgreSQL database, managed by the CloudNativePG operator.
+# The operator creates the pod, a volume for the data, two Services and a Secret with the login.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: calories-db
+spec:
+  instances: 1                      # one copy of the database; production would use 3 (one primary, two replicas)
+  imageName: ghcr.io/cloudnative-pg/postgresql:17
+  bootstrap:
+    initdb:                         # what to create when the cluster starts for the first time
+      database: calories
+      owner: calories               # the user food-service connects as; password is generated into the Secret calories-db-app
+  storage:
+    size: 1Gi                       # size of the disk (a PersistentVolumeClaim) for the data
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi

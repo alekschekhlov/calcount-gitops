@@ -1,0 +1,8 @@
+# Kustomize reads this file and builds one stream of YAML from the files listed here.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: calcount                      # put everything below into this namespace
+resources:
+  - postgres.yaml
+  - kafka.yaml
+  - topics.yaml
