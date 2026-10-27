@@ -1,7 +1,7 @@
 # CI pipelines
 
 Status of each piece: **built** = the workflow file exists in the repository, **planned** = described in
-`spec.md` (Repositories, build and deployment) but not written yet. None has run on GitHub so far.
+`spec.md` (Repositories, build and deployment) but not written yet. The `test` and `image` jobs have run successfully on GitHub for all three services; `bump` and the deploy steps are not built.
 
 ## Overview
 
