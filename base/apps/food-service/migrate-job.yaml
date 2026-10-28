@@ -1,0 +1,53 @@
+# A Job runs a pod until it finishes successfully, then stops. This one applies the Flyway migrations
+# (profile "migrate": Flyway runs, no web server, the JVM exits). Later Argo CD will run it before each deploy.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: food-service-migrate
+spec:
+  backoffLimit: 4                        # retry up to 4 times (e.g. while the database is still starting)
+  template:
+    spec:
+      restartPolicy: Never               # a Job pod is not restarted in place; a failed one is replaced
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ghcr.io/alekschekhlov/calcount/food-service:latest-placeholder
+          envFrom:
+            - configMapRef:
+                name: food-service-config
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: migrate
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: calories-db-app
+                  key: username
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: calories-db-app
+                  key: password
+          resources:
+            requests:
+              cpu: 250m
+              memory: 384Mi
+            limits:
+              memory: 640Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

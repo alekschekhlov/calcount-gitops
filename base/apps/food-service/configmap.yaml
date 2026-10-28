@@ -1,0 +1,11 @@
+# Plain (non-secret) settings of food-service. Spring Boot reads environment variables, so each key below
+# becomes one variable in the pod (see envFrom in deployment.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: food-service-config
+data:
+  # The Service that CloudNativePG created in front of the primary database (see docs/kubernetes-walkthrough.md).
+  SPRING_DATASOURCE_URL: jdbc:postgresql://calories-db-rw:5432/calories
+  # Open Food Facts asks for a User-Agent that says who is calling.
+  OFF_USER_AGENT: CalorieBot/1.0 (https://github.com/alekschekhlov/calcount-food-service)

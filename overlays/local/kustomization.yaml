@@ -1,0 +1,19 @@
+# The overlay for the local kind cluster: the shared base, with a few local changes.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: calcount
+resources:
+  - ../../base/infra
+  - ../../base/apps
+images:                                  # which image to run: the one loaded into kind with `kind load docker-image`
+  - name: ghcr.io/alekschekhlov/calcount/food-service
+    newName: calcount-food-service
+    newTag: dev
+patches:
+  - target:
+      kind: Deployment
+      name: food-service
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
