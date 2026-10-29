@@ -4,8 +4,8 @@ For someone new to Kubernetes. It follows the order in which the local cluster w
 file in plain words, and gives the exact commands so you can repeat or undo every step.
 
 Contents: 1 Big picture · 2 Tools · 3 The cluster (kind) · 4 Talking to it (kubectl) · 5 Namespaces ·
-6 Operators and Helm · 7 Postgres and Kafka · 8 Where names come from · 9 Kustomize · 10 Repeat, inspect, undo ·
-11 Glossary · 12 What is not built yet
+6 Operators and Helm · 7 Postgres and Kafka · 8 Where names come from · 9 Kustomize · 10 food-service ·
+11 Who reads the files · 12 Repeat, inspect, stop, undo · 13 Glossary · 14 What is not built yet
 
 ## 1. Big picture
 
@@ -186,25 +186,125 @@ validate without saving. Later, overlays (for example `overlays/local`) will reu
 things, such as replica counts or image tags, without copying files. `kustomize edit set image` (used by CI) edits
 the `images:` list of such a file.
 
-## 10. Repeat, inspect, undo
+## 10. food-service (base/apps/food-service/ and overlays/local/)
+
+The first of our own programs. Four files in the base, one overlay for the local cluster.
+
+**`configmap.yaml`: a ConfigMap** is a named bag of plain key/value settings. Ours holds the database address
+`jdbc:postgresql://calories-db-rw:5432/calories` (the Service from section 8) and the User-Agent that Open Food Facts
+asks for. It does nothing by itself.
+
+**`deployment.yaml`: a Deployment** says "keep N copies of this pod running; replace them one by one when the
+template changes".
+
+| Part | Meaning |
+| --- | --- |
+| `replicas: 2` | Two copies (the spec's production value; the local overlay lowers it to 1) |
+| `selector.matchLabels` and the pod `labels` | A *label* is a tag. The Deployment finds its pods by the label `app.kubernetes.io/name: food-service` |
+| `image: ...:latest-placeholder` | Deliberately not a real image. An overlay must replace it, so a missing overlay fails loudly |
+| `envFrom: configMapRef` | Every key of the ConfigMap becomes an environment variable of the container |
+| `env: valueFrom: secretKeyRef` | One value taken from a Secret: the database user and password come from `calories-db-app`, created by CloudNativePG. No password is written in our files. `USDA_API_KEY` is `optional`: the pod starts without it |
+| `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=60` | Java may use 60% of the container's memory limit for its heap |
+| `resources` | `requests` are reserved (the scheduler uses them to place the pod); `limits.memory` is a ceiling above which the container is killed |
+| `startupProbe` | Gives a slow JVM start up to 150 s before the other probes begin |
+| `livenessProbe` | "Is it alive?" Failing restarts the container. Never checks the database: a database outage must not restart every pod |
+| `readinessProbe` | "Can it take traffic?" Failing removes the pod from the Service. Includes the database |
+| `securityContext` | Non-root user 10001, no privilege escalation, all Linux capabilities dropped, read-only filesystem |
+| `volumes: tmp (emptyDir)` | An empty folder that lives as long as the pod, mounted at `/tmp`, the one place the app may write |
+| `terminationGracePeriodSeconds: 40` | Time to finish requests after the "please stop" signal before the container is killed |
+
+**`service.yaml`: a Service** is a stable name and address in front of pods. `food-service:8080` goes to the *ready*
+pods that carry the label. Other pods will call `http://food-service:8080`, as they did in docker compose.
+
+**`migrate-job.yaml`: a Job** is a pod that runs until it finishes successfully, then stops. Ours runs the same image
+with `SPRING_PROFILES_ACTIVE=migrate`, which applies the Flyway migrations and exits. `backoffLimit: 4` retries a
+failed pod (for example while the database is still starting); `restartPolicy: Never` replaces a failed pod instead
+of restarting it. A finished Job cannot be changed or re-applied; Argo CD will later create a fresh one before each deploy.
+
+**`overlays/local/kustomization.yaml`** takes the base and changes only what differs on this machine:
+`namespace: calcount`, `images:` (swap the GHCR name for `calcount-food-service:dev`, the image built locally and copied
+into the node with `kind load docker-image`, because a kind node cannot see the images on your Mac and the GHCR images
+are private), and a patch that sets `replicas` to 1.
+
+**The Secret `calcount-secrets`** (key `usda-api-key`) was created by hand from `.env`:
+`kubectl create secret generic ... --dry-run=client -o yaml | kubectl apply -f -`. A Secret is a ConfigMap for sensitive
+values, but only base64-encoded, not encrypted: anyone who may read Secrets in the namespace can read it. That is why
+Sealed Secrets come later. Our `.env` has no USDA key yet, so the value is empty and USDA lookups will not work.
+
+Result: the migration Job completed in 9 s (13 tables, Flyway version 1), the pod is `1/1` ready, `/actuator/health/readiness`
+answers `UP`, and the API lists its paths. Command to try it yourself:
+
+```
+kubectl port-forward -n calcount svc/food-service 18080:8080     # a temporary tunnel from your Mac into the Service
+curl localhost:18080/actuator/health/readiness                   # in a second terminal
+```
+
+## 11. Who reads the files
+
+Nobody reads the YAML files directly. They are text on your Mac. This is the path:
+
+```
+files on your Mac --kubectl apply -k--> API server --> stored in etcd (the cluster's database)
+                                              |
+                  controllers inside the cluster watch the stored objects and act
+```
+
+`kubectl apply -k overlays/local`, run from the `calcount-gitops` folder:
+1. `kubectl` reads `overlays/local/kustomization.yaml` and follows its `resources:` entries downward. A folder entry must
+   contain its own `kustomization.yaml`; a file entry is read as is.
+2. It builds the combined YAML (overlay changes applied on top) and sends each object to the API server.
+3. The API server validates and stores each object. **The stored object is the truth**; your files are only the way you
+   wrote it. Editing the cluster by hand does not change the files.
+4. Controllers watch the stored objects and make reality match.
+
+```
+overlays/local/kustomization.yaml
+|-- ../../base/infra       -> postgres.yaml, kafka.yaml, topics.yaml
+`-- ../../base/apps        -> food-service/ -> configmap.yaml, deployment.yaml, service.yaml, migrate-job.yaml
+```
+
+Adding nutrition-worker and bot-gateway means adding their folder names to `base/apps/kustomization.yaml`.
+`kubectl kustomize overlays/local` prints the combined YAML without sending anything.
+
+| Object | Who reads it | What they do |
+| --- | --- | --- |
+| ConfigMap, Secret | The *kubelet* (the agent on the node that starts containers) | Copies the values into the container's environment when it starts. Running pods do not see later edits: restart them (`kubectl rollout restart deploy/food-service`) |
+| Deployment | The *Deployment controller* | Creates a *ReplicaSet* ("keep exactly N pods of this template"), which creates the Pods. Pod names show the chain: `food-service-5578f7f69f-294px` is the Deployment, the ReplicaSet's hash, a random suffix. A template change creates a new ReplicaSet and shrinks the old one: a rolling update |
+| Pod | The *scheduler*, then the kubelet | The scheduler picks a node (we have one); the kubelet starts the containers and runs the probes |
+| Service | The *endpoints controller*, CoreDNS, *kube-proxy* | The controller keeps the list of ready pods' addresses; DNS resolves the name; kube-proxy forwards the connection |
+| Job | The *Job controller* | Creates a pod, retries on failure, marks the Job complete |
+
+Seen live: deleting the food-service pod made the ReplicaSet create a new one within seconds. Right after, the Service's
+endpoint list was empty, because the new pod was not ready yet; it joined the list once its readiness probe passed.
+
+Why files in git at all: history, review, repeatability, a rebuild from scratch. Argo CD (planned) will run inside the
+cluster, watch this repository, and do the `apply` for you. Everything after the API server stays the same.
+
+## 12. Repeat, inspect, stop, undo
 
 ```
 kind create cluster --config kind/cluster.yaml          # the cluster
 # operators: the helm commands in section 6
-kubectl apply -k base/infra                             # Postgres, Kafka, topics
+kubectl apply -k base/infra                             # Postgres, Kafka, topics only
 kubectl wait kafka/calcount-kafka -n calcount --for=condition=Ready --timeout=420s
 kubectl wait cluster/calories-db -n calcount --for=condition=Ready --timeout=300s
+docker compose --profile apps build food-service        # build the image locally ...
+kind load docker-image calcount-food-service:dev --name calcount   # ... and copy it into the node
+# create the secret calcount-secrets (see section 10), then:
+kubectl apply -k overlays/local                         # infra + food-service (the overlay includes the base)
 
 kubectl get pods,svc,pvc,kafkatopic,cluster -n calcount # what exists
 kubectl describe pod calories-db-1 -n calcount          # details and recent events (first stop when stuck)
 kubectl logs calcount-kafka-main-0 -n calcount          # a pod's log
 kubectl get events -n calcount --sort-by=.lastTimestamp
 
-kubectl delete -k base/infra                            # remove Postgres and Kafka (disks may stay; check pvc)
-kind delete cluster --name calcount                     # remove everything; the files let you rebuild it
+docker stop calcount-control-plane                      # STOP the cluster: frees memory, keeps all data
+docker start calcount-control-plane                     # start it again; pods come back by themselves (~30 s)
+kubectl delete -k overlays/local                        # remove what the overlay created (disks may stay; check pvc)
+kind delete cluster --name calcount                     # DELETE everything; the files let you rebuild it
 ```
 
-## 11. Glossary
+## 13. Glossary
 
 | Word | Meaning |
 | --- | --- |
@@ -224,7 +324,8 @@ kind delete cluster --name calcount                     # remove everything; the
 | Context | A named (cluster, user) pair in `~/.kube/config` |
 | Label | A key=value tag on a resource, used to select or link things |
 
-## 12. What is not built yet
+## 14. What is not built yet
 
-The three services (Deployment, Service, ConfigMap each), the Flyway migration Job, a `local` overlay, secrets for
-the Anthropic key and Telegram token, the ingress, Argo CD, Sealed Secrets, KEDA, NetworkPolicies, observability.
+nutrition-worker and bot-gateway (Deployment and ConfigMap each; the worker has no Service), the Anthropic and
+Telegram secrets, Argo CD with the migration Job as a PreSync hook, Sealed Secrets, the ingress and cert-manager, the
+CI step that commits new image tags, KEDA, NetworkPolicies, observability, a `prod` overlay on a real server.
