@@ -1,0 +1,81 @@
+# The worker consumes meals.requests.v1, asks Claude, calls food-service, publishes meals.results.v1.
+# Nothing calls the worker, so it has no Service.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nutrition-worker
+spec:
+  replicas: 1                            # later scaled 1-3 by KEDA on consumer lag (at most the 3 partitions)
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nutrition-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nutrition-worker
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nutrition-worker
+          image: ghcr.io/alekschekhlov/calcount/nutrition-worker:latest-placeholder
+          ports:
+            - name: http                 # only the health and metrics endpoints
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: nutrition-worker-config
+          env:
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: calcount-secrets
+                  key: anthropic-api-key
+            - name: TELEGRAM_BOT_TOKEN       # the worker downloads the photos users send
+              valueFrom:
+                secretKeyRef:
+                  name: calcount-secrets
+                  key: telegram-bot-token
+            - name: JAVA_TOOL_OPTIONS
+              value: -XX:MaxRAMPercentage=60
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 768Mi
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      # The spec: above the 30 s Claude timeout. Spring waits up to 50 s for the current message.
+      terminationGracePeriodSeconds: 60

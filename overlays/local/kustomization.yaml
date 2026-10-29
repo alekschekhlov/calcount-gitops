@@ -5,9 +5,15 @@ namespace: calcount
 resources:
   - ../../base/infra
   - ../../base/apps
-images:                                  # which image to run: the one loaded into kind with `kind load docker-image`
+images:                                  # run the images built locally and loaded with `kind load docker-image`
   - name: ghcr.io/alekschekhlov/calcount/food-service
     newName: calcount-food-service
+    newTag: dev
+  - name: ghcr.io/alekschekhlov/calcount/nutrition-worker
+    newName: calcount-nutrition-worker
+    newTag: dev
+  - name: ghcr.io/alekschekhlov/calcount/bot-gateway
+    newName: calcount-bot-gateway
     newTag: dev
 patches:
   - target:
@@ -17,3 +23,21 @@ patches:
       - op: replace
         path: /spec/replicas
         value: 1
+  # No public address here, so the gateway polls Telegram (profile "local"). Only ONE poller may exist per
+  # bot token, so: one replica, and "Recreate" (stop the old pod before starting the new one).
+  - target:
+      kind: Deployment
+      name: bot-gateway
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: add
+        path: /spec/strategy
+        value:
+          type: Recreate
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: SPRING_PROFILES_ACTIVE
+          value: local

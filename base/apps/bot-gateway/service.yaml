@@ -1,0 +1,12 @@
+# The ingress will send Telegram's webhook calls to this Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: bot-gateway
+spec:
+  selector:
+    app.kubernetes.io/name: bot-gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

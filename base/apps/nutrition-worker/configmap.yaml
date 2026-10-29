@@ -1,0 +1,10 @@
+# Plain settings of nutrition-worker. Each key becomes an environment variable of the container.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nutrition-worker-config
+data:
+  # The address Strimzi gave the Kafka cluster (Service <Kafka name>-kafka-bootstrap).
+  SPRING_KAFKA_BOOTSTRAP_SERVERS: calcount-kafka-kafka-bootstrap:9092
+  # The Service in front of the food-service pods.
+  FOOD_SERVICE_URL: http://food-service:8080

@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bot-gateway-config
+data:
+  SPRING_KAFKA_BOOTSTRAP_SERVERS: calcount-kafka-kafka-bootstrap:9092
+  FOOD_SERVICE_URL: http://food-service:8080
