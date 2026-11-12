@@ -1,0 +1,27 @@
+# Settings for the Argo CD Helm chart (local kind cluster).
+# Argo CD is several programs; the ones we do not need yet are switched off to save memory.
+dex:
+  enabled: false                 # single sign-on with other login providers
+notifications:
+  enabled: false                 # sends messages (Slack, email) about deployments
+applicationSet:
+  replicas: 0                    # generates many Applications from a template; this chart has no enabled switch
+configs:
+  params:
+    server.insecure: true        # serve plain HTTP inside the cluster; we reach it through `kubectl port-forward`
+controller:                      # compares git with the cluster and applies the difference
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 512Mi}
+server:                          # the web UI and the API
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 256Mi}
+repoServer:                      # clones the git repo and runs Kustomize on it
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 384Mi}
+redis:                           # a cache for the other parts
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 128Mi}
