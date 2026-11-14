@@ -4,8 +4,10 @@ For someone new to Kubernetes. It follows the order in which the local cluster w
 file in plain words, and gives the exact commands so you can repeat or undo every step.
 
 Contents: 1 Big picture · 2 Tools · 3 The cluster (kind) · 4 Talking to it (kubectl) · 5 Namespaces ·
-6 Operators and Helm · 7 Postgres and Kafka · 8 Where names come from · 9 Kustomize · 10 food-service ·
-11 Who reads the files · 12 Repeat, inspect, stop, undo · 13 Glossary · 14 What is not built yet
+6 Operators and Helm · 7 Postgres and Kafka · 8 Where names come from · 9 Kustomize and Helm ·
+10 The three services · 11 How the apps find Postgres and Kafka, and where secrets come from ·
+12 Who reads the files · 13 Argo CD · 14 Where the data lives on your laptop ·
+15 Repeat, inspect, stop, undo · 16 Glossary · 17 What is not built yet
 
 ## 1. Big picture
 
@@ -178,7 +180,7 @@ enough; the full form is `<service>.<namespace>.svc.cluster.local`.
 
 Never guess a name: `kubectl get svc,secret -n calcount`.
 
-## 9. Kustomize
+## 9. Kustomize and Helm
 
 `base/infra/kustomization.yaml` lists the three files and sets `namespace: calcount`, so the files do not repeat it.
 `kubectl apply -k base/infra` builds the combined YAML and sends it to the API; `--dry-run=server` asks the API to
@@ -186,9 +188,22 @@ validate without saving. Later, overlays (for example `overlays/local`) will reu
 things, such as replica counts or image tags, without copying files. `kustomize edit set image` (used by CI) edits
 the `images:` list of such a file.
 
-## 10. food-service (base/apps/food-service/ and overlays/local/)
+**Base and overlay.** A *base* is the shared default; an *overlay* lists the base under `resources:` and changes what
+differs (`namespace`, `images:`, `patches:`). Kustomize does the combining, not Argo CD or `kubectl apply`:
+`kubectl kustomize <folder>` prints the final YAML, which is exactly what gets applied.
 
-The first of our own programs. Four files in the base, one overlay for the local cluster.
+**Why Kustomize for our own files and Helm for the operators.** The spec chose Kustomize for this repository. It suits
+us because little varies between environments (replicas, image names, a profile, the namespace) and the files stay
+plain, readable Kubernetes YAML; it is built into `kubectl`; and it fits the CI step `kustomize edit set image`.
+Helm is better for software we install from others (Strimzi, CloudNativePG, Argo CD): the authors maintain complex
+manifests, and we only write values and pin a version. Helm templates (`{{ .Values.x }}`) give logic and
+packaging, at the price of files that are not valid YAML until rendered. If we ever ship the app to other people
+or run many different environments, a Helm chart for our services becomes worth it; Argo CD runs either without changes.
+
+## 10. The three services (base/apps/ and overlays/local/apps/)
+
+Our own programs. Each has a folder in `base/apps/`; one overlay adapts them to the local cluster.
+food-service comes first because the others call it.
 
 **`configmap.yaml`: a ConfigMap** is a named bag of plain key/value settings. Ours holds the database address
 `jdbc:postgresql://calories-db-rw:5432/calories` (the Service from section 8) and the User-Agent that Open Food Facts
@@ -219,12 +234,16 @@ pods that carry the label. Other pods will call `http://food-service:8080`, as t
 **`migrate-job.yaml`: a Job** is a pod that runs until it finishes successfully, then stops. Ours runs the same image
 with `SPRING_PROFILES_ACTIVE=migrate`, which applies the Flyway migrations and exits. `backoffLimit: 4` retries a
 failed pod (for example while the database is still starting); `restartPolicy: Never` replaces a failed pod instead
-of restarting it. A finished Job cannot be changed or re-applied; Argo CD will later create a fresh one before each deploy.
+of restarting it. A finished Job cannot be changed or re-applied, so Argo CD runs it as a PreSync hook that is deleted
+and created afresh on every sync (section 13).
 
-**`overlays/local/kustomization.yaml`** takes the base and changes only what differs on this machine:
-`namespace: calcount`, `images:` (swap the GHCR name for `calcount-food-service:dev`, the image built locally and copied
-into the node with `kind load docker-image`, because a kind node cannot see the images on your Mac and the GHCR images
-are private), and a patch that sets `replicas` to 1.
+**`overlays/local/apps/kustomization.yaml`** takes the base and changes only what differs on this machine:
+`namespace: calcount`, `images:` (swap the GHCR names for `calcount-food-service:dev` and so on, the images built locally
+and copied into the node with `kind load docker-image`, because a kind node cannot see the images on your Mac and the GHCR
+images are private), a patch that sets food-service `replicas` to 1 (the base says 2, the spec's production value; the
+Argo CD UI shows 1 because Argo CD builds from the overlay folder), and the gateway patches described below.
+The infrastructure has its own part, `overlays/local/infra/`. `overlays/local/kustomization.yaml` lists both, for
+`kubectl apply -k overlays/local` without Argo CD.
 
 **The Secret `calcount-secrets`** (key `usda-api-key`) was created by hand from `.env`:
 `kubectl create secret generic ... --dry-run=client -o yaml | kubectl apply -f -`. A Secret is a ConfigMap for sensitive
@@ -239,7 +258,61 @@ kubectl port-forward -n calcount svc/food-service 18080:8080     # a temporary t
 curl localhost:18080/actuator/health/readiness                   # in a second terminal
 ```
 
-## 11. Who reads the files
+### nutrition-worker (`base/apps/nutrition-worker/`)
+
+Reads `meals.requests.v1`, asks Claude, calls food-service, writes `meals.results.v1`. Nothing calls it, so it has a
+ConfigMap and a Deployment but **no Service**. The ConfigMap holds `SPRING_KAFKA_BOOTSTRAP_SERVERS` and `FOOD_SERVICE_URL`;
+the Anthropic key and the Telegram token (it downloads photos) come from the Secret `calcount-secrets`.
+`terminationGracePeriodSeconds: 60` follows the spec: it must exceed the 30 s Claude timeout, so a message in progress can
+finish. One replica for now; KEDA will scale it to at most 3 (one per partition).
+
+### bot-gateway (`base/apps/bot-gateway/`)
+
+Receives Telegram updates, publishes `meals.requests.v1`, sends the replies from `meals.results.v1`. ConfigMap,
+Deployment (2 replicas in the base) and a Service (the ingress will send the webhook there later). Two patches in the local
+overlay: `SPRING_PROFILES_ACTIVE=local` (long polling, because the cluster has no public address) and, since a bot token
+allows only **one** poller, `replicas: 1` with `strategy: Recreate`. A normal rolling update starts the new pod before
+stopping the old one, and for a moment two pollers would fight (Telegram answers 409). `Recreate` stops the old pod first.
+This is a good example of a difference that belongs to the overlay, not the base.
+
+Verified: sending `banana 200g` to the real bot saved the meal through the whole chain (gateway, Kafka, worker, Claude,
+food-service, Postgres).
+
+## 11. How the apps find Postgres and Kafka, and where secrets come from
+
+The operators tell the apps nothing. We wrote the addresses into the ConfigMaps ourselves, which works because the
+operators build names by fixed rules from the `name` we chose (section 8):
+
+| Need | Where it is written | How the app gets it |
+| --- | --- | --- |
+| Postgres address | `food-service/configmap.yaml`: `SPRING_DATASOURCE_URL: jdbc:postgresql://calories-db-rw:5432/calories` | Environment variable, copied from the ConfigMap by the kubelet; CoreDNS resolves `calories-db-rw` to the Service, which forwards to the primary pod |
+| Database login | `food-service/deployment.yaml`: `secretKeyRef` to Secret `calories-db-app`, keys `username` and `password` | CloudNativePG generated the password and stored it in that Secret; the kubelet puts it into the container's environment. No password in our files |
+| Kafka address | worker and gateway ConfigMaps: `SPRING_KAFKA_BOOTSTRAP_SERVERS: calcount-kafka-kafka-bootstrap:9092` | Same way. "Bootstrap" is the address to start with: the client asks which brokers exist and then talks to them directly. The listener is internal and has no TLS or login |
+
+Catch: if you rename `calories-db` or `calcount-kafka` in `base/infra/`, the ConfigMaps must change too; nothing checks it.
+
+**The three Secrets of this cluster**
+
+| Secret | Created by | Holds |
+| --- | --- | --- |
+| `calories-db-app` (namespace `calcount`) | CloudNativePG | The generated database user and password (and URIs) |
+| `calcount-secrets` (`calcount`) | Us, by hand, from `.env` (`kubectl create secret generic ... --dry-run=client -o yaml | kubectl apply -f -`) | `anthropic-api-key`, `telegram-bot-token`, `usda-api-key` (empty for now) |
+| `repo-calcount-gitops` (`argocd`) | Us, by hand | The private half of the read-only deploy key (section 13) |
+
+A Secret is stored base64-encoded, not encrypted. Read one with
+`kubectl get secret calories-db-app -n calcount -o jsonpath='{.data.password}' | base64 -d`. Anyone who may read Secrets in
+the namespace can do the same. Argo CD does not touch `calcount-secrets`, because it is not in git.
+
+**Keeping the password in an external secret manager** (Vault, AWS or Google Secret Manager, Azure Key Vault, 1Password):
+- *The manager owns it* (the usual way): the External Secrets Operator (ESO) copies the value into a Kubernetes Secret
+  named `calories-db-app`; in `postgres.yaml` set `bootstrap.initdb.secret.name` so CloudNativePG uses that Secret instead of
+  generating one. Our Deployment needs no change. After a rotation the app pods must restart (environment variables are
+  read at start).
+- *Kubernetes owns it, a copy is pushed out* (ESO `PushSecret`): visibility only, weaker.
+- *The pod reads the manager directly* (Secrets Store CSI driver, Vault Agent): fewer copies, more moving parts.
+- Plan: Sealed Secrets for the keys we type in (so they can be committed encrypted); ESO later if we want the manager pattern.
+
+## 12. Who reads the files
 
 Nobody reads the YAML files directly. They are text on your Mac. This is the path:
 
@@ -250,7 +323,8 @@ files on your Mac --kubectl apply -k--> API server --> stored in etcd (the clust
 ```
 
 `kubectl apply -k overlays/local`, run from the `calcount-gitops` folder:
-1. `kubectl` reads `overlays/local/kustomization.yaml` and follows its `resources:` entries downward. A folder entry must
+1. `kubectl` reads `overlays/local/kustomization.yaml` and follows its `resources:` entries downward (Argo CD does the
+   same with the folder of its Application, for example `overlays/local/apps`). A folder entry must
    contain its own `kustomization.yaml`; a file entry is read as is.
 2. It builds the combined YAML (overlay changes applied on top) and sends each object to the API server.
 3. The API server validates and stores each object. **The stored object is the truth**; your files are only the way you
@@ -259,12 +333,12 @@ files on your Mac --kubectl apply -k--> API server --> stored in etcd (the clust
 
 ```
 overlays/local/kustomization.yaml
-|-- ../../base/infra       -> postgres.yaml, kafka.yaml, topics.yaml
-`-- ../../base/apps        -> food-service/ -> configmap.yaml, deployment.yaml, service.yaml, migrate-job.yaml
+|-- infra/  -> ../../../base/infra -> postgres.yaml, kafka.yaml, topics.yaml
+`-- apps/   -> ../../../base/apps  -> food-service/, nutrition-worker/, bot-gateway/ (configmap, deployment, service, job)
 ```
 
-Adding nutrition-worker and bot-gateway means adding their folder names to `base/apps/kustomization.yaml`.
-`kubectl kustomize overlays/local` prints the combined YAML without sending anything.
+A new service is added by creating its folder in `base/apps/` and listing it in `base/apps/kustomization.yaml`.
+`kubectl kustomize overlays/local/apps` prints the combined YAML without sending anything.
 
 | Object | Who reads it | What they do |
 | --- | --- | --- |
@@ -277,21 +351,119 @@ Adding nutrition-worker and bot-gateway means adding their folder names to `base
 Seen live: deleting the food-service pod made the ReplicaSet create a new one within seconds. Right after, the Service's
 endpoint list was empty, because the new pod was not ready yet; it joined the list once its readiness probe passed.
 
-Why files in git at all: history, review, repeatability, a rebuild from scratch. Argo CD (planned) will run inside the
-cluster, watch this repository, and do the `apply` for you. Everything after the API server stays the same.
+Why files in git at all: history, review, repeatability, a rebuild from scratch. Argo CD (section 13) runs inside the
+cluster, watches this repository, and does the `apply` for you. Everything after the API server stays the same.
 
-## 12. Repeat, inspect, stop, undo
+## 13. Argo CD
+
+**What it is.** A program inside the cluster that watches a git repository and applies it, so a `git push` is the
+deployment (GitOps). Without it you run `kubectl apply -k` by hand.
+
+```
+before:  you --kubectl apply--> cluster
+now:     you --git push--> GitHub <--watches-- Argo CD (inside the cluster) --applies--> cluster
+```
+
+**Install** (Helm, values in `argocd/values.yaml`, chart 10.18.0 = Argo CD v3.6.1, namespace `argocd`):
+
+```
+helm repo add argo https://argoproj.github.io/argo-helm
+helm install argocd argo/argo-cd --version 10.18.0 -n argocd --create-namespace -f argocd/values.yaml
+```
+
+| Pod | Job |
+| --- | --- |
+| `argocd-repo-server` | Clones the repo and runs Kustomize on the folder |
+| `argocd-application-controller` (a StatefulSet: pods with stable names) | Compares git with the cluster and applies the difference |
+| `argocd-server` | The web UI and API |
+| `argocd-redis` | A cache; `argocd-redis-secret-init` is a one-time Job that creates its password |
+
+Switched off to save memory: Dex (login providers), notifications, and the ApplicationSet controller (`replicas: 0`; the chart
+has no `enabled` switch for it). `server.insecure: true` makes the UI speak plain HTTP inside the cluster; we reach it
+through a tunnel.
+
+**UI:** `kubectl port-forward svc/argocd-server -n argocd 8088:80`, then http://localhost:8088, user `admin`, password
+`kubectl get secret argocd-initial-admin-secret -n argocd -o jsonpath='{.data.password}' | base64 -d`.
+
+**Access to the private repository: a deploy key.** A deploy key is an SSH key tied to one repository. Ours is read-only.
+1. Create a key pair (`ssh-keygen -t ed25519 -N "" -f <file>`, outside the repo).
+2. Register the public half: `gh repo deploy-key add <file>.pub --repo alekschekhlov/calcount-gitops --title "argocd (read-only)"`
+   (read-only is the default).
+3. Test it: `git ls-remote` with only this key works, a push is refused.
+4. Store the private half as a Secret in `argocd` with the label `argocd.argoproj.io/secret-type=repository` and the keys
+   `type: git`, `url: git@github.com:alekschekhlov/calcount-gitops.git`, `sshPrivateKey`. Argo CD finds repository credentials by that label.
+5. Delete the local private key. It exists only in the cluster, so after `kind delete cluster` repeat these steps.
+
+**Applications** (`argocd/applications/`): an Application says "keep this namespace equal to this folder of this repo".
+
+| Field | Meaning |
+| --- | --- |
+| `source.repoURL`, `targetRevision: main`, `path` | Which repo, branch and folder (`overlays/local/infra` or `overlays/local/apps`) |
+| `destination.server: https://kubernetes.default.svc`, `namespace: calcount` | Apply to the cluster Argo CD runs in |
+| `syncPolicy.automated` | Sync by itself when git changes (Argo CD polls every 3 minutes; the UI has a Refresh button) |
+| `selfHeal: true` | Undo changes made by hand |
+| `prune` | Delete what disappears from git. `false` for infra (it holds the database), `true` for apps |
+
+**Why two Applications.** A `PreSync` hook runs before everything else in its Application. With Postgres in the same one, a
+fresh cluster would wait for a database that is only created after the hook succeeds. So `calcount-infra-local` (Postgres,
+Kafka, topics) comes first, and `calcount-apps-local` (the services) second. On a new cluster create them in that order and wait for Healthy.
+
+**The migration hook.** `migrate-job.yaml` has `argocd.argoproj.io/hook: PreSync` (run before the rest, wait for success; a failed
+migration stops the rollout and the old pods keep serving) and `hook-delete-policy: BeforeHookCreation` (delete the old Job first, because a
+finished Job cannot be changed). Plain `kubectl apply` ignores the annotations.
+
+**What was verified.** Both Applications `Synced` and `Healthy`; the first sync adopted the running pods without restarting them;
+the hook created a fresh migration pod; after `kubectl scale deploy/nutrition-worker --replicas=3` Argo CD set it back to 1 within about 5 s.
+
+**Habits and limits.**
+- Change git, not the cluster: manual changes are reverted. To change a value, find where it comes from with `kubectl kustomize overlays/local/apps`.
+- `calcount-secrets` and `repo-calcount-gitops` are not in git, so Argo CD ignores them (Sealed Secrets will bring secrets into git, encrypted).
+- The cluster still runs images built on your laptop; switching to the GHCR images needs a pull secret and the CI step that writes the new tag into the overlay.
+- Applications are created once with `kubectl apply -f`; later they could be managed by an "app of apps".
+
+## 14. Where the data lives on your laptop
+
+```
+~/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw   one big (sparse) file: the Docker Desktop VM's disk
+ `- Docker's storage inside the VM
+    `- Docker volume mounted as /var in the node container "calcount-control-plane"
+       |- /var/local-path-provisioner/<pvc>_calcount_<claim>   Postgres and Kafka disks (PVCs)
+       `- /var/lib/etcd                                        the cluster's database: every object and Secret
+```
+
+- Docker Desktop runs a small Linux VM, so there is no normal folder on your Mac; everything is inside `Docker.raw`.
+- On our cluster: Postgres `calories-db-1` about 336 MB, Kafka about 60 MB, etcd about 376 MB (mostly its write-ahead log).
+- Secrets are in etcd, base64-encoded, not encrypted. Your `.env` (git-ignored) holds the same keys in plain text.
+- Look: `docker exec calcount-control-plane ls /var/local-path-provisioner`; `kubectl get pv,pvc -A`. Look only: writing into those folders can corrupt the database.
+
+| Action | Data kept? |
+| --- | --- |
+| Restart the Mac, `docker stop` and `docker start calcount-control-plane`, delete a pod | Yes |
+| `kubectl delete -k ...` | The disks may stay; check `kubectl get pvc` |
+| `kind delete cluster --name calcount` | No: the volume goes, so the database, Kafka and Secrets are gone |
+| Docker Desktop "Reset to factory" or "Clean / Purge data" | No: `Docker.raw` is deleted |
+
+Nothing is backed up. Production needs CloudNativePG scheduled backups to object storage.
+
+## 15. Repeat, inspect, stop, undo
 
 ```
 kind create cluster --config kind/cluster.yaml          # the cluster
 # operators: the helm commands in section 6
-kubectl apply -k base/infra                             # Postgres, Kafka, topics only
+# without Argo CD:
+kubectl apply -k overlays/local/infra                   # Postgres, Kafka, topics
 kubectl wait kafka/calcount-kafka -n calcount --for=condition=Ready --timeout=420s
 kubectl wait cluster/calories-db -n calcount --for=condition=Ready --timeout=300s
-docker compose --profile apps build food-service        # build the image locally ...
-kind load docker-image calcount-food-service:dev --name calcount   # ... and copy it into the node
-# create the secret calcount-secrets (see section 10), then:
-kubectl apply -k overlays/local                         # infra + food-service (the overlay includes the base)
+docker compose --profile apps build                     # build the three images locally ...
+for i in food-service nutrition-worker bot-gateway; do kind load docker-image calcount-$i:dev --name calcount; done   # ... and copy them into the node
+# create the secret calcount-secrets (section 11), then:
+kubectl apply -k overlays/local/apps
+
+# with Argo CD (section 13): install it, add the deploy key, then
+kubectl apply -f argocd/applications/infra-local.yaml   # wait until Healthy
+kubectl apply -f argocd/applications/apps-local.yaml
+kubectl get applications -n argocd                      # Synced / Healthy
+kubectl port-forward svc/argocd-server -n argocd 8088:80   # the UI at http://localhost:8088
 
 kubectl get pods,svc,pvc,kafkatopic,cluster -n calcount # what exists
 kubectl describe pod calories-db-1 -n calcount          # details and recent events (first stop when stuck)
@@ -300,11 +472,11 @@ kubectl get events -n calcount --sort-by=.lastTimestamp
 
 docker stop calcount-control-plane                      # STOP the cluster: frees memory, keeps all data
 docker start calcount-control-plane                     # start it again; pods come back by themselves (~30 s)
-kubectl delete -k overlays/local                        # remove what the overlay created (disks may stay; check pvc)
+kubectl delete -k overlays/local                        # without Argo CD only: with it, Argo CD would recreate the objects
 kind delete cluster --name calcount                     # DELETE everything; the files let you rebuild it
 ```
 
-## 13. Glossary
+## 16. Glossary
 
 | Word | Meaning |
 | --- | --- |
@@ -323,9 +495,16 @@ kind delete cluster --name calcount                     # DELETE everything; the
 | Helm chart / release | A package of manifests / one installation of it |
 | Context | A named (cluster, user) pair in `~/.kube/config` |
 | Label | A key=value tag on a resource, used to select or link things |
+| Base / overlay | Kustomize: the shared default files / the folder that lists a base and patches what differs |
+| Argo CD, Application | A program that applies a git repository to the cluster / its resource "keep this namespace equal to this folder of this repo" |
+| Sync, self-heal, prune | Applying git to the cluster / undoing manual changes / deleting what was removed from git |
+| Hook (PreSync) | A resource Argo CD runs before the main sync, here the migration Job |
+| Deploy key | An SSH key tied to one repository, here read-only for Argo CD |
+| etcd | The cluster's own database; every object, Secrets included, is stored there |
+| StatefulSet | Like a Deployment, for pods that need stable names and disks |
 
-## 14. What is not built yet
+## 17. What is not built yet
 
-nutrition-worker and bot-gateway (Deployment and ConfigMap each; the worker has no Service), the Anthropic and
-Telegram secrets, Argo CD with the migration Job as a PreSync hook, Sealed Secrets, the ingress and cert-manager, the
-CI step that commits new image tags, KEDA, NetworkPolicies, observability, a `prod` overlay on a real server.
+Sealed Secrets (the keys in `calcount-secrets` are still created by hand), the CI step that commits new image tags
+into the overlay, the GHCR images on the cluster (needs an image pull secret), the ingress and cert-manager, a `prod`
+overlay on a real server with the Telegram webhook, KEDA, NetworkPolicies, PodDisruptionBudgets, observability, backups.

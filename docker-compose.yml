@@ -66,7 +66,7 @@ services:
         done
 
   # ---- the services (profile "apps") --------------------------------------------------------------
-  # messages-schema is not published yet, so each image is built against the sibling checkout.
+  # Each image is built against the sibling checkout of messages-schema, so local changes need no publishing.
 
   food-service:
     profiles: [apps]

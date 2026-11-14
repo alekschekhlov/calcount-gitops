@@ -1,7 +1,7 @@
 # CI pipelines
 
 Status of each piece: **built** = the workflow file exists in the repository, **planned** = described in
-`spec.md` (Repositories, build and deployment) but not written yet. The `test` and `image` jobs have run successfully on GitHub for all three services; `bump` and the deploy steps are not built.
+`spec.md` (Repositories, build and deployment) but not written yet. The `test` and `image` jobs have run successfully on GitHub for all three services; the `bump` job is not built; Argo CD deploys from this repository on the local cluster (section 3).
 
 ## Overview
 
@@ -65,14 +65,26 @@ Planned: Dependabot (or Renovate) opens a PR in each service when a new version 
 green PR is merged and the new version ships through the normal pipeline. The bot needs a token that can read
 GitHub Packages, stored as a repository secret.
 
-## 3. Deploy (planned)
+## 3. Deploy
 
-1. The `bump` job commits the new tag to the overlay's `kustomization.yaml` in this repository. The token is a
-   GitHub App token with write access to this repository, because the default `GITHUB_TOKEN` cannot push to
-   another repository.
-2. Argo CD sees the commit. For food-service it first runs the Flyway migration Job (PreSync hook), then rolls the
-   Deployment. A failed migration stops the rollout, and the old pods keep serving.
-3. **Rollback** is `git revert` of the tag commit here. Argo CD applies the old tag.
+Built: Argo CD runs in the local kind cluster and watches this repository. Planned: the CI step that writes the new
+image tag into it, and the same setup on a real server.
+
+| Step | What happens | Status |
+| --- | --- | --- |
+| Argo CD watches `main` | Two Applications (`argocd/applications/`): `calcount-infra-local` (Postgres, Kafka; never prunes) and `calcount-apps-local` (the three services; prunes). Automated sync with self-heal; Argo CD polls git every 3 minutes | built (local cluster) |
+| Migration | The food-service Flyway Job carries the annotations `argocd.argoproj.io/hook: PreSync` and `hook-delete-policy: BeforeHookCreation`: it runs before the rest is applied, a fresh Job each time. A failed migration stops the rollout and the old pods keep serving | built |
+| `bump` job | Commits the new tag to the overlay's `kustomization.yaml` (`images:` list) in this repository with `kustomize edit set image`. The token is a GitHub App token with write access to this repository, because the default `GITHUB_TOKEN` cannot push to another repository. Three pipelines may push at once: rebase and retry | planned |
+| Images on the cluster | Today the local overlay uses images built on the laptop and loaded with `kind load docker-image` (the GHCR images are private). A real cluster needs an image pull secret | planned |
+| Rollback | `git revert` of the tag commit here; Argo CD applies the old tag | works once `bump` exists |
+
+Why two Applications: a PreSync hook runs before everything else in its Application. With Postgres in the same
+Application, a fresh cluster would wait for a database that is only created after the hook succeeds. On a new
+cluster, create the infra Application first and wait until it is Healthy.
+
+Argo CD gets read access to the private repository through a deploy key (read-only, one repository), stored as the
+Secret `repo-calcount-gitops` in the `argocd` namespace. It exists only in the cluster: after `kind delete cluster`
+create a new key pair (see `kubernetes-walkthrough.md`, section 13).
 
 ## 4. Secrets and permissions
 
@@ -82,6 +94,7 @@ GitHub Packages, stored as a repository secret.
 | `PACKAGES_TOKEN` (classic token, `read:packages` only) | the three service repositories | Fetching `messages-schema`. The package is private and linked to another private repository, so a service's own `GITHUB_TOKEN` cannot read it; GitHub offers no API to grant that access |
 | GitHub App key (planned) | service repositories | Writing the new tag into this repository |
 | Package read token (planned) | Dependabot secrets | Letting the bot resolve `messages-schema` |
+| Deploy key (read-only) | GitHub repo `calcount-gitops` (public half) and the cluster Secret `repo-calcount-gitops` (private half) | Argo CD reading this repository |
 
 Application secrets (Anthropic key, Telegram token, USDA key) are not CI secrets. They reach the cluster as
 encrypted Sealed Secrets (or External Secrets) committed to this repository.
