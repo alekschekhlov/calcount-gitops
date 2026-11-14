@@ -1,0 +1,20 @@
+# An Argo CD Application says: "keep this cluster namespace equal to this folder of this git repository".
+# This one covers the infrastructure: Postgres, Kafka and the topics.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: calcount-infra-local
+  namespace: argocd                      # Application resources live in Argo CD's own namespace
+spec:
+  project: default
+  source:
+    repoURL: git@github.com:alekschekhlov/calcount-gitops.git   # reached with the deploy key (Secret repo-calcount-gitops)
+    targetRevision: main                 # follow the main branch
+    path: overlays/local/infra           # the folder with the kustomization.yaml to build
+  destination:
+    server: https://kubernetes.default.svc   # "this cluster" (the one Argo CD runs in)
+    namespace: calcount
+  syncPolicy:
+    automated:
+      selfHeal: true                     # undo changes made by hand in the cluster
+      prune: false                       # NEVER delete anything automatically here: this folder holds the database

@@ -1,0 +1,6 @@
+# Local overlay, part 1: the infrastructure (Postgres, Kafka, topics). Synced by its own Argo CD Application.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: calcount
+resources:
+  - ../../../base/infra

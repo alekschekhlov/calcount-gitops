@@ -1,0 +1,19 @@
+# The three services. The migration Job inside runs first as a PreSync hook.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: calcount-apps-local
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: git@github.com:alekschekhlov/calcount-gitops.git
+    targetRevision: main
+    path: overlays/local/apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: calcount
+  syncPolicy:
+    automated:
+      selfHeal: true
+      prune: true                        # a file removed from git is removed from the cluster
