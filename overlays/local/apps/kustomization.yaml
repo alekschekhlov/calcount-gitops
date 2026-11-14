@@ -4,6 +4,7 @@ kind: Kustomization
 namespace: calcount
 resources:
   - ../../../base/apps
+  - calcount-secrets.sealed.yaml     # the API keys, encrypted: safe in git, decrypted by the controller in the cluster
 images:                                  # run the images built locally and loaded with `kind load docker-image`
   - name: ghcr.io/alekschekhlov/calcount/food-service
     newName: calcount-food-service
