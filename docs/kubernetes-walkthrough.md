@@ -296,12 +296,12 @@ Catch: if you rename `calories-db` or `calcount-kafka` in `base/infra/`, the Con
 | Secret | Created by | Holds |
 | --- | --- | --- |
 | `calories-db-app` (namespace `calcount`) | CloudNativePG | The generated database user and password (and URIs) |
-| `calcount-secrets` (`calcount`) | Us, by hand, from `.env` (`kubectl create secret generic ... --dry-run=client -o yaml | kubectl apply -f -`) | `anthropic-api-key`, `telegram-bot-token`, `usda-api-key` (empty for now) |
+| `calcount-secrets` (`calcount`) | The Sealed Secrets controller, from the encrypted file `overlays/local/apps/calcount-secrets.sealed.yaml` in git | `anthropic-api-key`, `telegram-bot-token` (the empty `usda-api-key` was dropped: the Deployment marks it optional and the app default is empty) |
 | `repo-calcount-gitops` (`argocd`) | Us, by hand | The private half of the read-only deploy key (section 13) |
 
 A Secret is stored base64-encoded, not encrypted. Read one with
 `kubectl get secret calories-db-app -n calcount -o jsonpath='{.data.password}' | base64 -d`. Anyone who may read Secrets in
-the namespace can do the same. Argo CD does not touch `calcount-secrets`, because it is not in git.
+the namespace can do the same. `repo-calcount-gitops` is the one Secret that stays by hand: Argo CD needs it to read the repository that would contain it.
 
 **Keeping the password in an external secret manager** (Vault, AWS or Google Secret Manager, Azure Key Vault, 1Password):
 - *The manager owns it* (the usual way): the External Secrets Operator (ESO) copies the value into a Kubernetes Secret
@@ -310,7 +310,34 @@ the namespace can do the same. Argo CD does not touch `calcount-secrets`, becaus
   read at start).
 - *Kubernetes owns it, a copy is pushed out* (ESO `PushSecret`): visibility only, weaker.
 - *The pod reads the manager directly* (Secrets Store CSI driver, Vault Agent): fewer copies, more moving parts.
-- Plan: Sealed Secrets for the keys we type in (so they can be committed encrypted); ESO later if we want the manager pattern.
+- We use Sealed Secrets for the keys we type in (next subsection); ESO later if we want the manager pattern.
+
+**Sealed Secrets** (the controller from the `bitnami/sealed-secrets` project; the chart repository is `https://bitnami.github.io/sealed-secrets`).
+A normal Secret cannot go into git (base64 is not encryption). The controller creates a key pair inside the cluster. The `kubeseal`
+tool encrypts a Secret with the public half; the result, a `SealedSecret`, is safe to commit; only the controller holds the
+private half and turns it back into a normal Secret in the cluster.
+
+```
+plain Secret --kubeseal (public certificate from the cluster)--> SealedSecret (ciphertext) --git--> Argo CD applies it
+                                                                       |
+                                       controller (private key) decrypts --> Secret calcount-secrets --> pods
+```
+
+- Install: `helm install sealed-secrets sealed-secrets/sealed-secrets --version 2.22.0 -n kube-system -f operators/sealed-secrets-values.yaml`
+  (`fullnameOverride: sealed-secrets-controller` is the name `kubeseal` expects). Chart 2.22.0 = controller v0.41.2; `brew install kubeseal` for the tool.
+- Seal (the plaintext goes through a pipe and never touches the disk; the values below come from the running Secret, from `.env` it works the same):
+  `kubectl create secret generic calcount-secrets -n calcount --from-literal=... --dry-run=client -o yaml | kubeseal --controller-name sealed-secrets-controller --controller-namespace kube-system --format yaml > overlays/local/apps/calcount-secrets.sealed.yaml`,
+  then list the file under `resources:` in `overlays/local/apps/kustomization.yaml`.
+- By default a sealed value is bound to its name and namespace ("strict" scope): copied to another name or namespace it will not decrypt.
+  It is also bound to this cluster's key, so every cluster (the prod one later) gets its own sealed file.
+- **Taking over an existing Secret.** The controller refuses to overwrite a Secret it does not own (`already exists and is not managed by SealedSecret`).
+  The permission is an annotation on the **existing Secret**, not on the SealedSecret: `kubectl annotate secret calcount-secrets -n calcount sealedsecrets.bitnami.com/managed=true`.
+  After that the controller adopted it; the Secret now has an owner reference to the SealedSecret, and the fingerprints (SHA-256) of the values were identical before and after.
+- **Back up the sealing key.** If the cluster is deleted, the private key is lost, and so is every SealedSecret in git. Export it and keep it
+  outside git and outside this laptop (a password manager):
+  `kubectl get secret -n kube-system -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > sealed-secrets-key.yaml`.
+  On a new cluster, apply that file before installing the controller (or after, then restart the controller) so the old SealedSecrets decrypt.
+- Changing a secret: seal the new value again and commit. Deleting the SealedSecret from git deletes the Secret (Argo CD prunes it).
 
 ## 12. Who reads the files
 
@@ -456,7 +483,7 @@ kubectl wait kafka/calcount-kafka -n calcount --for=condition=Ready --timeout=42
 kubectl wait cluster/calories-db -n calcount --for=condition=Ready --timeout=300s
 docker compose --profile apps build                     # build the three images locally ...
 for i in food-service nutrition-worker bot-gateway; do kind load docker-image calcount-$i:dev --name calcount; done   # ... and copy them into the node
-# create the secret calcount-secrets (section 11), then:
+# create the secret calcount-secrets (section 11; with Sealed Secrets: kubectl apply the sealed file after installing the controller), then:
 kubectl apply -k overlays/local/apps
 
 # with Argo CD (section 13): install it, add the deploy key, then
@@ -496,6 +523,7 @@ kind delete cluster --name calcount                     # DELETE everything; the
 | Context | A named (cluster, user) pair in `~/.kube/config` |
 | Label | A key=value tag on a resource, used to select or link things |
 | Base / overlay | Kustomize: the shared default files / the folder that lists a base and patches what differs |
+| Sealed Secret | An encrypted Secret that is safe to commit; only the controller in the cluster can decrypt it |
 | Argo CD, Application | A program that applies a git repository to the cluster / its resource "keep this namespace equal to this folder of this repo" |
 | Sync, self-heal, prune | Applying git to the cluster / undoing manual changes / deleting what was removed from git |
 | Hook (PreSync) | A resource Argo CD runs before the main sync, here the migration Job |
@@ -505,6 +533,6 @@ kind delete cluster --name calcount                     # DELETE everything; the
 
 ## 17. What is not built yet
 
-Sealed Secrets (the keys in `calcount-secrets` are still created by hand), the CI step that commits new image tags
+The sealing key backup (the key exists only in the cluster until you export it), sealing the deploy key secret (a bootstrapping puzzle), the CI step that commits new image tags
 into the overlay, the GHCR images on the cluster (needs an image pull secret), the ingress and cert-manager, a `prod`
 overlay on a real server with the Telegram webhook, KEDA, NetworkPolicies, PodDisruptionBudgets, observability, backups.

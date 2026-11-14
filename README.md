@@ -12,12 +12,12 @@ The CI pipelines are described in `docs/ci-pipelines.md`.
 | --- | --- |
 | `.github/workflows/service-ci.yml` | The shared GitHub Actions workflow the three service repositories call (test; on main also image build, Trivy scan, push to GHCR) |
 | `kind/cluster.yaml` | Config of the local Kubernetes cluster `calcount` (kind) |
-| `operators/` | Helm values for the Strimzi (Kafka) and CloudNativePG (Postgres) operators |
+| `operators/` | Helm values for the Strimzi (Kafka), CloudNativePG (Postgres) and Sealed Secrets controllers |
 | `argocd/values.yaml` | Helm values for Argo CD |
 | `argocd/applications/` | The two Argo CD Applications: `calcount-infra-local`, `calcount-apps-local` |
 | `base/infra/` | Postgres `Cluster`, `Kafka` and its topics |
 | `base/apps/` | food-service (with the Flyway migration Job), nutrition-worker, bot-gateway |
-| `overlays/local/infra`, `overlays/local/apps` | What differs on the local cluster: namespace, local images, replicas, gateway long polling |
+| `overlays/local/infra`, `overlays/local/apps` | What differs on the local cluster: namespace, local images, replicas, gateway long polling; `apps` also holds the sealed API keys |
 | `docker-compose.yml` | The local stack without Kubernetes |
 | `docs/` | `kubernetes-walkthrough.md`, `ci-pipelines.md` |
 
@@ -77,9 +77,11 @@ helm install argocd argo/argo-cd --version 10.18.0 -n argocd --create-namespace 
 docker compose --profile apps build
 for i in food-service nutrition-worker bot-gateway; do kind load docker-image calcount-$i:dev --name calcount; done
 
-# secrets that are not in git (Sealed Secrets will replace this step)
-kubectl create secret generic calcount-secrets -n calcount \
-  --from-literal=anthropic-api-key=... --from-literal=telegram-bot-token=... --from-literal=usda-api-key=...
+# secrets: install the Sealed Secrets controller; the keys are in git, encrypted, in overlays/local/apps/calcount-secrets.sealed.yaml
+helm repo add sealed-secrets https://bitnami.github.io/sealed-secrets
+helm install sealed-secrets sealed-secrets/sealed-secrets --version 2.22.0 -n kube-system -f operators/sealed-secrets-values.yaml
+# a NEW cluster has a new sealing key and cannot decrypt the old sealed file: restore the key you backed up first
+# (docs/kubernetes-walkthrough.md, section 11), or seal the keys again with kubeseal.
 # a read-only deploy key so Argo CD can read this private repo: see docs/kubernetes-walkthrough.md, section 13
 
 kubectl apply -f argocd/applications/infra-local.yaml     # Postgres, Kafka; wait until Healthy
@@ -94,5 +96,5 @@ Stop and start the cluster without losing data: `docker stop calcount-control-pl
 
 ## Not built yet
 
-Sealed Secrets, the CI step that commits new image tags here, a `prod` overlay (ingress, cert-manager, image pull
+A backup routine for the sealing key, the CI step that commits new image tags here, a `prod` overlay (ingress, cert-manager, image pull
 secret), NetworkPolicies, PodDisruptionBudgets, HPA/KEDA, observability. See `PLAN.md` in the workspace.
