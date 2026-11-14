@@ -21,7 +21,7 @@ patches:
     patch: |-
       - op: replace
         path: /spec/replicas
-        value: 1
+        value: 2
   # No public address here, so the gateway polls Telegram (profile "local"). Only ONE poller may exist per
   # bot token, so: one replica, and "Recreate" (stop the old pod before starting the new one).
   - target:
