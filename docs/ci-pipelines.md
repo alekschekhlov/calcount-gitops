@@ -30,7 +30,7 @@ One pipeline definition, three users: a change to the steps is made once, here.
 | Pull request | `test` | Java 25, `./gradlew build`: unit, integration (Testcontainers for Postgres and Kafka, WireMock for outside APIs) and contract tests. A red build blocks the merge | built |
 | Push to `main` | `test` | The same build | built |
 | Push to `main` | `image` (after `test`) | Build the Docker image, scan it with Trivy, push to GHCR | built |
-| Push to `main` | `bump` | Commit the new tag to `calcount-gitops` with `kustomize edit set image`; rebase and retry if another pipeline pushed first | planned |
+| Push to `main` | `bump` (after `image`, only if the repository variable `GITOPS_BUMP` is `true`) | Writes the new tag into `overlays/local/apps/kustomization.yaml` of `calcount-gitops` with `kustomize edit set image` (`scripts/bump-image.sh`); starts over from the newest `main` if another pipeline pushed first | built, switched off until enabled (see "Enabling the bump job") |
 
 ### The `image` job in detail
 
@@ -74,9 +74,9 @@ image tag into it, and the same setup on a real server.
 | --- | --- | --- |
 | Argo CD watches `main` | Two Applications (`argocd/applications/`): `calcount-infra-local` (Postgres, Kafka; never prunes) and `calcount-apps-local` (the three services; prunes). Automated sync with self-heal; Argo CD polls git every 3 minutes | built (local cluster) |
 | Migration | The food-service Flyway Job carries the annotations `argocd.argoproj.io/hook: PreSync` and `hook-delete-policy: BeforeHookCreation`: it runs before the rest is applied, a fresh Job each time. A failed migration stops the rollout and the old pods keep serving | built |
-| `bump` job | Commits the new tag to the overlay's `kustomization.yaml` (`images:` list) in this repository with `kustomize edit set image`. The token is a GitHub App token with write access to this repository, because the default `GITHUB_TOKEN` cannot push to another repository. Three pipelines may push at once: rebase and retry | planned |
-| Images on the cluster | Today the local overlay uses images built on the laptop and loaded with `kind load docker-image` (the GHCR images are private). A real cluster needs an image pull secret | planned |
-| Rollback | `git revert` of the tag commit here; Argo CD applies the old tag | works once `bump` exists |
+| `bump` job | Runs `scripts/bump-image.sh <image> <short-sha>` in a fresh checkout of this repository. It commits "Deploy <image> <sha>" with `kustomize edit set image` and pushes to `main`. The token is a GitHub App token made for this repository only (contents: write), because the run's own `GITHUB_TOKEN` cannot push to another repository. Three pipelines may finish at once: a rejected push is not merged, the script starts over from the newest `main` (fetch, reset, edit, commit, push), up to 6 times. `scripts/test-bump-image.sh` tests this, including three simultaneous bumps | built, off until enabled |
+| Images on the cluster | Today the local overlay still uses images built on the laptop and loaded with `kind load docker-image`. **The first bump replaces them with the GHCR image** (the overlay entry gets `newName` and `newTag` of the GHCR image). The GHCR images are private, so the cluster needs an image pull secret first | planned (must come before the bump is enabled) |
+| Rollback | `git revert` of the tag commit here; Argo CD applies the old tag | works once the bump is enabled |
 
 Why two Applications: a PreSync hook runs before everything else in its Application. With Postgres in the same
 Application, a fresh cluster would wait for a database that is only created after the hook succeeds. On a new
@@ -86,6 +86,36 @@ Argo CD gets read access to the private repository through a deploy key (read-on
 Secret `repo-calcount-gitops` in the `argocd` namespace. It exists only in the cluster: after `kind delete cluster`
 create a new key pair (see `kubernetes-walkthrough.md`, section 13).
 
+### Enabling the bump job
+
+The job and the script exist and are tested; it stays off (`GITOPS_BUMP` is not set) until these steps are done, **in this order**.
+The order matters: the first bump switches the cluster to the private GHCR images, and a gateway that cannot pull its image
+is down (its `Recreate` strategy stops the old pod first).
+
+1. **Create the GitHub App** (once): GitHub, Settings, Developer settings, GitHub Apps, New GitHub App. Name for example `calcount-ci`;
+   any homepage URL; untick "Webhook: Active"; Repository permissions: **Contents: Read and write** (nothing else); "Only on this account".
+   After creating it, copy the **Client ID** from the App page, click **Generate a private key** (a `.pem` file downloads), then **Install App**,
+   "Only select repositories", **`calcount-gitops`**.
+2. **Store the App credentials as secrets in the three service repositories** (never in git):
+   ```
+   for r in calcount-bot-gateway calcount-nutrition-worker calcount-food-service; do
+     gh secret set GITOPS_APP_CLIENT_ID --repo alekschekhlov/$r          # asks for the Client ID
+     gh secret set GITOPS_APP_PRIVATE_KEY --repo alekschekhlov/$r < path/to/the-key.pem
+   done
+   ```
+3. **Let the cluster pull the private images**: a token with `read:packages`, sealed as a docker-registry Secret (`ghcr-pull`) with
+   `kubeseal`, listed in `overlays/local/apps`, and `imagePullSecrets` on the three Deployments. Then check by hand that a pod starts
+   from a GHCR image (set the `images:` entries to a tag that exists in GHCR, push, watch Argo CD).
+4. **Switch the job on**, per service repository: `gh variable set GITOPS_BUMP --body true --repo alekschekhlov/<repo>`.
+5. **Try it**: merge any change in a service. Its run should end with a `bump` job, `calcount-gitops` gets a commit "Deploy <image> <sha>",
+   and Argo CD rolls the new pod within a few minutes. Switch off again with `gh variable delete GITOPS_BUMP --repo ...`.
+
+What this gives a service pipeline: write access to the contents of `calcount-gitops` (the App is limited to that one repository, and the
+token is revoked when the job ends). Whoever controls a service pipeline can therefore change what Argo CD deploys. For the local
+cluster that is acceptable; a `prod` overlay should be protected (branch protection and a pull request, or a separate approval).
+The script only edits one file, `overlays/local/apps/kustomization.yaml`, and accepts only the three known image names and a
+commit-SHA tag.
+
 ## 4. Secrets and permissions
 
 | Secret | Where | Used for |
@@ -94,6 +124,7 @@ create a new key pair (see `kubernetes-walkthrough.md`, section 13).
 | `PACKAGES_TOKEN` (classic token, `read:packages` only) | the three service repositories | Fetching `messages-schema`. The package is private and linked to another private repository, so a service's own `GITHUB_TOKEN` cannot read it; GitHub offers no API to grant that access |
 | GitHub App key (planned) | service repositories | Writing the new tag into this repository |
 | Package read token (planned) | Dependabot secrets | Letting the bot resolve `messages-schema` |
+| GitHub App Client ID and private key (planned) | the three service repositories (`GITOPS_APP_CLIENT_ID`, `GITOPS_APP_PRIVATE_KEY`) | The `bump` job writing the new tag into this repository |
 | Deploy key (read-only) | GitHub repo `calcount-gitops` (public half) and the cluster Secret `repo-calcount-gitops` (private half) | Argo CD reading this repository |
 
 Application secrets (Anthropic key, Telegram token, USDA key) are not CI secrets. They reach the cluster as
@@ -101,6 +132,7 @@ encrypted Sealed Secrets (or External Secrets) committed to this repository.
 
 ## 5. Not covered by CI today
 
+- **Bump script tests** (`scripts/test-bump-image.sh`) run by hand; a workflow in this repository could run them on pull requests. Planned.
 - **Parsing-quality suite** (30–50 real phrases against real Claude): a separate Gradle task for manual or nightly
   runs, not on every pull request. Planned.
 - **Cluster-side checks** (manifest validation with `kustomize build` and `kubeconform`) on pull requests to this

@@ -18,6 +18,7 @@ The CI pipelines are described in `docs/ci-pipelines.md`.
 | `base/infra/` | Postgres `Cluster`, `Kafka` and its topics |
 | `base/apps/` | food-service (with the Flyway migration Job), nutrition-worker, bot-gateway |
 | `overlays/local/infra`, `overlays/local/apps` | What differs on the local cluster: namespace, local images, replicas, gateway long polling; `apps` also holds the sealed API keys |
+| `scripts/` | `bump-image.sh` (writes a new image tag into the overlay; used by the CI `bump` job) and `test-bump-image.sh` |
 | `docker-compose.yml` | The local stack without Kubernetes |
 | `docs/` | `kubernetes-walkthrough.md`, `ci-pipelines.md` |
 
@@ -96,5 +97,5 @@ Stop and start the cluster without losing data: `docker stop calcount-control-pl
 
 ## Not built yet
 
-A backup routine for the sealing key, the CI step that commits new image tags here, a `prod` overlay (ingress, cert-manager, image pull
+A backup routine for the sealing key, enabling the CI `bump` job (the job and `scripts/bump-image.sh` exist; it needs a GitHub App and an image pull secret first, see `docs/ci-pipelines.md`), a `prod` overlay (ingress, cert-manager, image pull
 secret), NetworkPolicies, PodDisruptionBudgets, HPA/KEDA, observability. See `PLAN.md` in the workspace.

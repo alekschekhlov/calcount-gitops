@@ -1,7 +1,7 @@
 # Shared pipeline for the three service repositories (called with `uses:`; see each repo's ci.yml).
 #   pull request:  build and test
-#   push to main:  build and test, build the image, scan it with Trivy, push to GHCR
-# Updating the image tag in this repository comes later (it needs the gitops overlays first).
+#   push to main:  build and test, build the image, scan it with Trivy, push to GHCR,
+#                  then (when the caller turns `bump` on) write the new tag into this repository, where Argo CD picks it up
 name: Service CI
 on:
   workflow_call:
@@ -10,12 +10,25 @@ on:
         description: Image name below ghcr.io/<owner>/calcount/, e.g. bot-gateway
         required: true
         type: string
+      bump:
+        description: >
+          Write the new image tag into calcount-gitops after the push. The callers pass the repository variable
+          GITOPS_BUMP, so the step stays off until the GitHub App and the image pull secret exist.
+        required: false
+        type: boolean
+        default: false
     secrets:
       packages_token:
         description: >
           Token with read:packages, used only to fetch messages-schema. The package is private and
           linked to another private repository, so the run's own GITHUB_TOKEN cannot read it.
         required: true
+      gitops_app_client_id:
+        description: Client ID of the GitHub App that may write to calcount-gitops (bump job only)
+        required: false
+      gitops_app_private_key:
+        description: Private key of that GitHub App (bump job only)
+        required: false
 
 jobs:
   test:
@@ -87,3 +100,33 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
+
+  # Writes the new tag into the overlay of calcount-gitops. A GitHub App token is used because the run's own
+  # GITHUB_TOKEN can only write to this repository. The token is made for calcount-gitops alone and may only
+  # change contents; it is revoked when the job ends.
+  bump:
+    needs: image
+    if: inputs.bump && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.gitops_app_client_id }}
+          private-key: ${{ secrets.gitops_app_private_key }}
+          owner: ${{ github.repository_owner }}
+          repositories: calcount-gitops
+          permission-contents: write
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ github.repository_owner }}/calcount-gitops
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+      # kustomize is preinstalled on ubuntu-latest (5.8.x). The script retries when another service pushed first.
+      - name: Write the new tag
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: |
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          REGISTRY="ghcr.io/${owner}/calcount" scripts/bump-image.sh "$IMAGE" "${GITHUB_SHA::7}"

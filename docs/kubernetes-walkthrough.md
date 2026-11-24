@@ -445,7 +445,7 @@ the hook created a fresh migration pod; after `kubectl scale deploy/nutrition-wo
 **Habits and limits.**
 - Change git, not the cluster: manual changes are reverted. To change a value, find where it comes from with `kubectl kustomize overlays/local/apps`.
 - `calcount-secrets` and `repo-calcount-gitops` are not in git, so Argo CD ignores them (Sealed Secrets will bring secrets into git, encrypted).
-- The cluster still runs images built on your laptop; switching to the GHCR images needs a pull secret and the CI step that writes the new tag into the overlay.
+- The cluster still runs images built on your laptop. The CI `bump` job that writes new tags into the overlay exists but is off; before it is enabled the cluster needs an image pull secret for the private GHCR images (`docs/ci-pipelines.md`, "Enabling the bump job").
 - Applications are created once with `kubectl apply -f`; later they could be managed by an "app of apps".
 
 ## 14. Where the data lives on your laptop
@@ -533,6 +533,5 @@ kind delete cluster --name calcount                     # DELETE everything; the
 
 ## 17. What is not built yet
 
-The sealing key backup (the key exists only in the cluster until you export it), sealing the deploy key secret (a bootstrapping puzzle), the CI step that commits new image tags
-into the overlay, the GHCR images on the cluster (needs an image pull secret), the ingress and cert-manager, a `prod`
+The sealing key backup (the key exists only in the cluster until you export it), sealing the deploy key secret (a bootstrapping puzzle), the GitHub App and the image pull secret that the CI `bump` job (built, switched off) needs, the ingress and cert-manager, a `prod`
 overlay on a real server with the Telegram webhook, KEDA, NetworkPolicies, PodDisruptionBudgets, observability, backups.
