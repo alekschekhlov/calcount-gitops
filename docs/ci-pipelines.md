@@ -43,8 +43,14 @@ One pipeline definition, three users: a change to the steps is made once, here.
    secret `github_token`, which is mounted only for the Gradle steps and never stored in an image layer.
 3. **Trivy scan** of that local image. CRITICAL vulnerabilities that have a fix fail the job, so nothing
    vulnerable reaches the registry. Unfixed ones are ignored: there is nothing to do about them.
-4. **Push.** The same build runs again; every layer comes from the GitHub Actions cache, so this step is
-   almost only the upload.
+4. **Push.** The same build runs again, now for two CPU types (`linux/amd64` and `linux/arm64`), so the one tag
+   is a "multi-arch" image: each machine pulls the variant that fits its CPU. This is needed because the GitHub
+   runner is an Intel/AMD machine while the kind node on an Apple-silicon Mac is arm64; with an amd64-only image
+   the pull fails with `no match for platform in manifest`. The amd64 layers come from the GitHub Actions cache.
+   Only the amd64 image is scanned in step 3 (a local Docker daemon holds one platform at a time); both variants
+   share the same jar and base image version. The Gradle stage of each Dockerfile is `FROM --platform=$BUILDPLATFORM`,
+   so it always runs natively on the runner; only the few `RUN` lines of the runtime stage run under QEMU
+   (CPU emulation, `docker/setup-qemu-action`).
 5. The image carries the label `org.opencontainers.image.source`, which links the package to its repository. That
    lets the repository's own `GITHUB_TOKEN` push to it: no personal token is needed.
 

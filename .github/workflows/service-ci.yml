@@ -63,6 +63,9 @@ jobs:
           owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           echo "name=ghcr.io/${owner}/calcount/${{ inputs.image }}" >> "$GITHUB_OUTPUT"
           echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      # Lets the runner (an Intel/AMD machine) build the arm64 image too; it only runs the few RUN lines of the
+      # runtime stage, the Gradle build is not emulated (see the Dockerfiles).
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -88,11 +91,13 @@ jobs:
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: '1'
-      # Same build again: every layer comes from the cache, so this only pushes.
+      # Same build again for both CPU types: the amd64 layers come from the cache, the arm64 ones are built now.
+      # One tag then holds both images (a "multi-arch" image), so the cloud VM (amd64) and a Mac (arm64) both work.
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           push: true
+          platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.name }}:${{ steps.meta.outputs.tag }}
           secrets: |
             github_token=${{ secrets.packages_token }}
@@ -100,6 +105,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
+          cache-to: type=gha,mode=max
 
   # Writes the new tag into the overlay of calcount-gitops. A GitHub App token is used because the run's own
   # GITHUB_TOKEN can only write to this repository. The token is made for calcount-gitops alone and may only
