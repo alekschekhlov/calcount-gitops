@@ -238,9 +238,9 @@ of restarting it. A finished Job cannot be changed or re-applied, so Argo CD run
 and created afresh on every sync (section 13).
 
 **`overlays/local/apps/kustomization.yaml`** takes the base and changes only what differs on this machine:
-`namespace: calcount`, `images:` (swap the GHCR names for `calcount-food-service:dev` and so on, the images built locally
-and copied into the node with `kind load docker-image`, because a kind node cannot see the images on your Mac and the GHCR
-images are private), a patch that sets food-service `replicas` to 1 (the base says 2, the spec's production value; the
+`namespace: calcount`, `images:` (the tag of each GHCR image; the images are private, so the pods carry `imagePullSecrets: ghcr-pull`,
+a sealed `read:packages` token, and the images are built for both amd64 and arm64 because the kind node on an Apple-silicon
+Mac is arm64), a patch that sets food-service `replicas` to 1 (the base says 2, the spec's production value; the
 Argo CD UI shows 1 because Argo CD builds from the overlay folder), and the gateway patches described below.
 The infrastructure has its own part, `overlays/local/infra/`. `overlays/local/kustomization.yaml` lists both, for
 `kubectl apply -k overlays/local` without Argo CD.
@@ -445,7 +445,7 @@ the hook created a fresh migration pod; after `kubectl scale deploy/nutrition-wo
 **Habits and limits.**
 - Change git, not the cluster: manual changes are reverted. To change a value, find where it comes from with `kubectl kustomize overlays/local/apps`.
 - `calcount-secrets` and `repo-calcount-gitops` are not in git, so Argo CD ignores them (Sealed Secrets will bring secrets into git, encrypted).
-- The cluster still runs images built on your laptop. The CI `bump` job that writes new tags into the overlay exists but is off; before it is enabled the cluster needs an image pull secret for the private GHCR images (`docs/ci-pipelines.md`, "Enabling the bump job").
+- The cluster runs the GHCR images, pulled with the sealed token `ghcr-pull`. The CI `bump` job that writes new tags into the overlay exists but is off until the GitHub App exists (`docs/ci-pipelines.md`, "Enabling the bump job").
 - Applications are created once with `kubectl apply -f`; later they could be managed by an "app of apps".
 
 ## 14. Where the data lives on your laptop
@@ -481,8 +481,7 @@ kind create cluster --config kind/cluster.yaml          # the cluster
 kubectl apply -k overlays/local/infra                   # Postgres, Kafka, topics
 kubectl wait kafka/calcount-kafka -n calcount --for=condition=Ready --timeout=420s
 kubectl wait cluster/calories-db -n calcount --for=condition=Ready --timeout=300s
-docker compose --profile apps build                     # build the three images locally ...
-for i in food-service nutrition-worker bot-gateway; do kind load docker-image calcount-$i:dev --name calcount; done   # ... and copy them into the node
+# the images are pulled from GHCR with the sealed token in overlays/local/apps/ghcr-pull.sealed.yaml (restore the sealing key first, section 11)
 # create the secret calcount-secrets (section 11; with Sealed Secrets: kubectl apply the sealed file after installing the controller), then:
 kubectl apply -k overlays/local/apps
 
@@ -533,5 +532,5 @@ kind delete cluster --name calcount                     # DELETE everything; the
 
 ## 17. What is not built yet
 
-The sealing key backup (the key exists only in the cluster until you export it), sealing the deploy key secret (a bootstrapping puzzle), the GitHub App and the image pull secret that the CI `bump` job (built, switched off) needs, the ingress and cert-manager, a `prod`
+The sealing key backup (the key exists only in the cluster until you export it), sealing the deploy key secret (a bootstrapping puzzle), the GitHub App that the CI `bump` job (built, switched off) needs, the ingress and cert-manager, a `prod`
 overlay on a real server with the Telegram webhook, KEDA, NetworkPolicies, PodDisruptionBudgets, observability, backups.

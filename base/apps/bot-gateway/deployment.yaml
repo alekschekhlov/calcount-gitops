@@ -20,6 +20,8 @@ spec:
         runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
+      imagePullSecrets:                  # the GHCR images are private: the Secret "ghcr-pull" holds the read token
+        - name: ghcr-pull
       containers:
         - name: bot-gateway
           image: ghcr.io/alekschekhlov/calcount/bot-gateway:latest-placeholder

@@ -5,6 +5,7 @@ Everything that runs the Calorie Bot outside the service code: the shared CI wor
 
 New to Kubernetes? Start with `docs/kubernetes-walkthrough.md` (every tool and file explained from zero).
 The CI pipelines are described in `docs/ci-pipelines.md`.
+A short overview in Russian (deploy flow, Argo CD, secrets and their rotation): `docs/deployment-and-secrets-guide.md`.
 
 ## Layout
 
@@ -17,7 +18,7 @@ The CI pipelines are described in `docs/ci-pipelines.md`.
 | `argocd/applications/` | The two Argo CD Applications: `calcount-infra-local`, `calcount-apps-local` |
 | `base/infra/` | Postgres `Cluster`, `Kafka` and its topics |
 | `base/apps/` | food-service (with the Flyway migration Job), nutrition-worker, bot-gateway |
-| `overlays/local/infra`, `overlays/local/apps` | What differs on the local cluster: namespace, local images, replicas, gateway long polling; `apps` also holds the sealed API keys |
+| `overlays/local/infra`, `overlays/local/apps` | What differs on the local cluster: namespace, image tags, replicas, gateway long polling; `apps` also holds the sealed API keys and the sealed GHCR pull token |
 | `scripts/` | `bump-image.sh` (writes a new image tag into the overlay; used by the CI `bump` job) and `test-bump-image.sh` |
 | `docker-compose.yml` | The local stack without Kubernetes |
 | `docs/` | `kubernetes-walkthrough.md`, `ci-pipelines.md` |
@@ -74,9 +75,7 @@ helm install cnpg cnpg/cloudnative-pg --version 0.29.1 -n cnpg-system --create-n
 helm repo add argo https://argoproj.github.io/argo-helm
 helm install argocd argo/argo-cd --version 10.18.0 -n argocd --create-namespace -f argocd/values.yaml
 
-# images built from the sibling checkouts, loaded into the cluster (the GHCR images are private)
-docker compose --profile apps build
-for i in food-service nutrition-worker bot-gateway; do kind load docker-image calcount-$i:dev --name calcount; done
+# the images come from the private GHCR; the cluster pulls them with the sealed token in overlays/local/apps/ghcr-pull.sealed.yaml
 
 # secrets: install the Sealed Secrets controller; the keys are in git, encrypted, in overlays/local/apps/calcount-secrets.sealed.yaml
 helm repo add sealed-secrets https://bitnami.github.io/sealed-secrets
@@ -97,5 +96,4 @@ Stop and start the cluster without losing data: `docker stop calcount-control-pl
 
 ## Not built yet
 
-A backup routine for the sealing key, enabling the CI `bump` job (the job and `scripts/bump-image.sh` exist; it needs a GitHub App and an image pull secret first, see `docs/ci-pipelines.md`), a `prod` overlay (ingress, cert-manager, image pull
-secret), NetworkPolicies, PodDisruptionBudgets, HPA/KEDA, observability. See `PLAN.md` in the workspace.
+A backup routine for the sealing key, enabling the CI `bump` job (the job and `scripts/bump-image.sh` exist; it needs a GitHub App first, see `docs/ci-pipelines.md`), a `prod` overlay (ingress, cert-manager), NetworkPolicies, PodDisruptionBudgets, HPA/KEDA, observability. See `PLAN.md` in the workspace.

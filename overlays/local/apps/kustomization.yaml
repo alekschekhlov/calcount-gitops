@@ -5,16 +5,17 @@ namespace: calcount
 resources:
   - ../../../base/apps
   - calcount-secrets.sealed.yaml     # the API keys, encrypted: safe in git, decrypted by the controller in the cluster
-images:                                  # run the images built locally and loaded with `kind load docker-image`
+  - ghcr-pull.sealed.yaml            # the read-only token for pulling the private GHCR images, encrypted
+images:                                  # tags of the images in GHCR (multi-arch: amd64 and arm64); written by the CI bump job
   - name: ghcr.io/alekschekhlov/calcount/food-service
-    newName: calcount-food-service
-    newTag: dev
+    newName: ghcr.io/alekschekhlov/calcount/food-service
+    newTag: ec44da9
   - name: ghcr.io/alekschekhlov/calcount/nutrition-worker
-    newName: calcount-nutrition-worker
-    newTag: dev
+    newName: ghcr.io/alekschekhlov/calcount/nutrition-worker
+    newTag: 5c89406
   - name: ghcr.io/alekschekhlov/calcount/bot-gateway
-    newName: calcount-bot-gateway
-    newTag: dev
+    newName: ghcr.io/alekschekhlov/calcount/bot-gateway
+    newTag: 98ab5b3
 patches:
   - target:
       kind: Deployment

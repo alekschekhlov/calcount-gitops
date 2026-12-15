@@ -19,6 +19,8 @@ spec:
         runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault           # the container runtime's default filter of system calls
+      imagePullSecrets:                  # the GHCR images are private: the Secret "ghcr-pull" holds the read token
+        - name: ghcr-pull
       containers:
         - name: food-service
           image: ghcr.io/alekschekhlov/calcount/food-service:latest-placeholder   # replaced by an overlay (images:)
