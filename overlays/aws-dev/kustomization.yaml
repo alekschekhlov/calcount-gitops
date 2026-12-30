@@ -1,0 +1,6 @@
+# Both parts at once, for `kubectl apply -k overlays/aws-dev` without Argo CD.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - infra
+  - apps

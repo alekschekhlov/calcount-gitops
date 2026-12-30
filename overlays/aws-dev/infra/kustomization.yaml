@@ -1,0 +1,7 @@
+# aws-dev overlay, part 1: the infrastructure (Postgres, Kafka, topics) on the k3s server in AWS.
+# Same as the local overlay: the base already fits one small node.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: calcount
+resources:
+  - ../../../base/infra

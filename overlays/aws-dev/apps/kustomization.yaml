@@ -1,0 +1,47 @@
+# aws-dev overlay, part 2: our three services on the k3s server in AWS. Synced by its own Argo CD Application.
+# Same as overlays/local/apps, but the two sealed files are encrypted with the key of the AWS cluster (a separate key,
+# kept outside the cluster, see calcount-infra/lessons/05-bootstrap). The image tags are copied from the local overlay;
+# the CI bump job still writes only the local one (scripts/bump-image.sh takes the overlay as its 3rd argument).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: calcount
+resources:
+  - ../../../base/apps
+  - calcount-secrets.sealed.yaml     # the API keys, encrypted: safe in git, decrypted by the controller in the cluster
+  - ghcr-pull.sealed.yaml            # the read-only token for pulling the private GHCR images, encrypted
+images:                                  # tags of the images in GHCR (multi-arch: amd64 and arm64); written by the CI bump job
+  - name: ghcr.io/alekschekhlov/calcount/food-service
+    newName: ghcr.io/alekschekhlov/calcount/food-service
+    newTag: ec44da9
+  - name: ghcr.io/alekschekhlov/calcount/nutrition-worker
+    newName: ghcr.io/alekschekhlov/calcount/nutrition-worker
+    newTag: 5c89406
+  - name: ghcr.io/alekschekhlov/calcount/bot-gateway
+    newName: ghcr.io/alekschekhlov/calcount/bot-gateway
+    newTag: 98ab5b3
+patches:
+  - target:
+      kind: Deployment
+      name: food-service
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  # No public address here (the server has no open ports either), so the gateway polls Telegram (profile "local"). Only ONE poller may exist per
+  # bot token, so: one replica, and "Recreate" (stop the old pod before starting the new one).
+  - target:
+      kind: Deployment
+      name: bot-gateway
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: add
+        path: /spec/strategy
+        value:
+          type: Recreate
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: SPRING_PROFILES_ACTIVE
+          value: local
