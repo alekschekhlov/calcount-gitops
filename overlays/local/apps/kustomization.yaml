@@ -17,6 +17,17 @@ images:                                  # tags of the images in GHCR (multi-arc
     newName: ghcr.io/alekschekhlov/calcount/bot-gateway
     newTag: 98ab5b3
 patches:
+  # Argo CD wave -1 for both SealedSecrets: decrypted before the migration Job (wave 0) needs ghcr-pull to pull its image.
+  # Set here and not in the *.sealed.yaml files, because kubeseal rewrites those files from scratch.
+  - target:
+      kind: SealedSecret
+    patch: |-
+      apiVersion: bitnami.com/v1alpha1
+      kind: SealedSecret
+      metadata:
+        name: any                        # ignored: the target above selects both SealedSecrets
+        annotations:
+          argocd.argoproj.io/sync-wave: "-1"
   - target:
       kind: Deployment
       name: food-service

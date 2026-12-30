@@ -234,7 +234,7 @@ pods that carry the label. Other pods will call `http://food-service:8080`, as t
 **`migrate-job.yaml`: a Job** is a pod that runs until it finishes successfully, then stops. Ours runs the same image
 with `SPRING_PROFILES_ACTIVE=migrate`, which applies the Flyway migrations and exits. `backoffLimit: 4` retries a
 failed pod (for example while the database is still starting); `restartPolicy: Never` replaces a failed pod instead
-of restarting it. A finished Job cannot be changed or re-applied, so Argo CD runs it as a PreSync hook that is deleted
+of restarting it. A finished Job cannot be changed or re-applied, so Argo CD runs it as a hook that is deleted
 and created afresh on every sync (section 13).
 
 **`overlays/local/apps/kustomization.yaml`** takes the base and changes only what differs on this machine:
@@ -431,12 +431,21 @@ through a tunnel.
 | `selfHeal: true` | Undo changes made by hand |
 | `prune` | Delete what disappears from git. `false` for infra (it holds the database), `true` for apps |
 
-**Why two Applications.** A `PreSync` hook runs before everything else in its Application. With Postgres in the same one, a
-fresh cluster would wait for a database that is only created after the hook succeeds. So `calcount-infra-local` (Postgres,
+**Why two Applications.** The migration needs a running database, and a service deploy must never prune the database. So `calcount-infra-local` (Postgres,
 Kafka, topics) comes first, and `calcount-apps-local` (the services) second. On a new cluster create them in that order and wait for Healthy.
 
-**The migration hook.** `migrate-job.yaml` has `argocd.argoproj.io/hook: PreSync` (run before the rest, wait for success; a failed
-migration stops the rollout and the old pods keep serving) and `hook-delete-policy: BeforeHookCreation` (delete the old Job first, because a
+**The migration hook and sync waves.** Argo CD applies an Application in waves (`argocd.argoproj.io/sync-wave`, default 0, lower first)
+and waits until a wave is healthy before the next one:
+
+| Wave | What | Why |
+| --- | --- | --- |
+| -1 | SealedSecrets `ghcr-pull`, `calcount-secrets` (patch in the overlay) and the three ConfigMaps | The migration Job needs the pull secret for its image and `food-service-config` |
+| 0 | `food-service-migrate` (`argocd.argoproj.io/hook: Sync`) and the Services | Wait for success; a failed migration stops the sync, and the old pods keep serving |
+| 1 | The three Deployments | Rolled out only after the migration succeeded |
+
+It used to be a `PreSync` hook. PreSync runs before **any** resource of the sync, so on a new cluster (lesson 5, AWS) the Job waited
+forever for `ghcr-pull` and `food-service-config`, which only the Sync phase creates. On kind this never showed, because those
+objects existed before Argo CD. The Job also has `hook-delete-policy: BeforeHookCreation` (delete the old Job first, because a
 finished Job cannot be changed). Plain `kubectl apply` ignores the annotations.
 
 **What was verified.** Both Applications `Synced` and `Healthy`; the first sync adopted the running pods without restarting them;
@@ -525,7 +534,7 @@ kind delete cluster --name calcount                     # DELETE everything; the
 | Sealed Secret | An encrypted Secret that is safe to commit; only the controller in the cluster can decrypt it |
 | Argo CD, Application | A program that applies a git repository to the cluster / its resource "keep this namespace equal to this folder of this repo" |
 | Sync, self-heal, prune | Applying git to the cluster / undoing manual changes / deleting what was removed from git |
-| Hook (PreSync) | A resource Argo CD runs before the main sync, here the migration Job |
+| Hook, sync wave | A resource Argo CD runs as a step of the sync and waits for (here the migration Job) / the order in which a sync applies resources, lower first |
 | Deploy key | An SSH key tied to one repository, here read-only for Argo CD |
 | etcd | The cluster's own database; every object, Secrets included, is stored there |
 | StatefulSet | Like a Deployment, for pods that need stable names and disks |

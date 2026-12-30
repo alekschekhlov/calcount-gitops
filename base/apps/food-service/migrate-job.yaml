@@ -1,13 +1,19 @@
 # A Job runs a pod until it finishes successfully, then stops. This one applies the Flyway migrations
-# (profile "migrate": Flyway runs, no web server, the JVM exits). Argo CD runs it before each deploy (annotations below);
+# (profile "migrate": Flyway runs, no web server, the JVM exits). Argo CD runs it during each sync, before the Deployments (annotations below);
 # plain `kubectl apply` ignores the annotations and just creates the Job.
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: food-service-migrate
   annotations:
-    # Argo CD runs this Job BEFORE it applies the rest of the sync (PreSync), and waits for it to succeed.
-    argocd.argoproj.io/hook: PreSync
+    # Argo CD runs this Job as a hook of the main Sync phase, in wave 0, and waits for it to succeed:
+    #   wave -1  SealedSecrets (ghcr-pull, calcount-secrets) and ConfigMaps  <- the Job needs them
+    #   wave  0  this Job (and the Services)
+    #   wave  1  the Deployments: rolled out only if the migration succeeded
+    # Not PreSync: a PreSync hook runs before ANY resource of the sync, so on a new cluster it would wait
+    # forever for the pull secret and ConfigMap that only the Sync phase creates.
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "0"
     # A finished Job cannot be changed, so each sync deletes the old one first and creates a fresh one.
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
 spec:

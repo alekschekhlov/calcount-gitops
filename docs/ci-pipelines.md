@@ -79,14 +79,14 @@ image tag into it, and the same setup on a real server.
 | Step | What happens | Status |
 | --- | --- | --- |
 | Argo CD watches `main` | Two Applications (`argocd/applications/`): `calcount-infra-local` (Postgres, Kafka; never prunes) and `calcount-apps-local` (the three services; prunes). Automated sync with self-heal; Argo CD polls git every 3 minutes | built (local cluster) |
-| Migration | The food-service Flyway Job carries the annotations `argocd.argoproj.io/hook: PreSync` and `hook-delete-policy: BeforeHookCreation`: it runs before the rest is applied, a fresh Job each time. A failed migration stops the rollout and the old pods keep serving | built |
+| Migration | The food-service Flyway Job is a Sync hook in wave 0 (`argocd.argoproj.io/hook: Sync`, `sync-wave: "0"`, `hook-delete-policy: BeforeHookCreation`): the SealedSecrets and ConfigMaps it needs come first (wave -1), the Deployments after it (wave 1), a fresh Job each time. A failed migration stops the rollout and the old pods keep serving. It was a PreSync hook until 2026-12-30: on a new cluster that hung, because PreSync runs before the pull secret and ConfigMap exist | built |
 | `bump` job | Runs `scripts/bump-image.sh <image> <short-sha>` in a fresh checkout of this repository. It commits "Deploy <image> <sha>" with `kustomize edit set image` and pushes to `main`. The token is a GitHub App token made for this repository only (contents: write), because the run's own `GITHUB_TOKEN` cannot push to another repository. Three pipelines may finish at once: a rejected push is not merged, the script starts over from the newest `main` (fetch, reset, edit, commit, push), up to 6 times. `scripts/test-bump-image.sh` tests this, including three simultaneous bumps | built, off until enabled |
 | Images on the cluster | The local overlay runs the private GHCR images. The cluster has the image pull secret `ghcr-pull` (sealed, a `read:packages` token) and the Deployments name it in `imagePullSecrets`. The images are multi-arch (amd64 and arm64), because the kind node on an Apple-silicon Mac is arm64. The overlay's `images:` entries hold the tags; the bump job only changes `newTag` | done (the bump job itself is still off) |
 | Rollback | `git revert` of the tag commit here; Argo CD applies the old tag | works once the bump is enabled |
 
-Why two Applications: a PreSync hook runs before everything else in its Application. With Postgres in the same
-Application, a fresh cluster would wait for a database that is only created after the hook succeeds. On a new
-cluster, create the infra Application first and wait until it is Healthy.
+Why two Applications: the migration Job needs a running database, and the database must never be pruned by a
+service deploy. Postgres lives in its own Application with `prune: false`. On a new cluster, create the infra
+Application first and wait until it is Healthy.
 
 Argo CD gets read access to the private repository through a deploy key (read-only, one repository), stored as the
 Secret `repo-calcount-gitops` in the `argocd` namespace. It exists only in the cluster: after `kind delete cluster`

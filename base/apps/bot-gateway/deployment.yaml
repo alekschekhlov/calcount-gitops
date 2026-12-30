@@ -4,6 +4,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: bot-gateway
+  annotations:
+    # Argo CD wave 1: rolled out only after the migration Job (wave 0) has succeeded.
+    argocd.argoproj.io/sync-wave: "1"
 spec:
   replicas: 2
   selector:

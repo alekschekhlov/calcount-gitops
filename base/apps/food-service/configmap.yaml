@@ -4,6 +4,9 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: food-service-config
+  annotations:
+    # Argo CD wave -1: applied before the migration Job (wave 0), which reads this ConfigMap.
+    argocd.argoproj.io/sync-wave: "-1"
 data:
   # The Service that CloudNativePG created in front of the primary database (see docs/kubernetes-walkthrough.md).
   SPRING_DATASOURCE_URL: jdbc:postgresql://calories-db-rw:5432/calories

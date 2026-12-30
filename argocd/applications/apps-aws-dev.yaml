@@ -1,4 +1,4 @@
-# The three services. The migration Job inside runs first as a PreSync hook.
+# The three services. Sync waves: -1 SealedSecrets and ConfigMaps, 0 the migration Job (a Sync hook), 1 the Deployments.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
